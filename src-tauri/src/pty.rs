@@ -353,7 +353,11 @@ impl PtyManager {
         let flush_buffers = coalesce.clone();
         let flush_app = app.clone();
         let flush_data = data_tx.clone();
+        let flush_stop = stop.clone();
         std::thread::spawn(move || loop {
+            if flush_stop.load(Ordering::Acquire) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(PTY_FLUSH_MS));
             let batch: Vec<(String, String)> = {
                 let mut guard = flush_buffers.lock_recover();
@@ -367,11 +371,6 @@ impl PtyManager {
                 if let Some(app) = flush_app.get() {
                     let _ = app.emit("pty:data", (id, chunk));
                 }
-            }
-            /* no handle yet (start() has not run) and no observers: this
-            transport has nobody to serve, so let the thread end */
-            if flush_app.get().is_none() && flush_data.receiver_count() == 0 {
-                break;
             }
         });
         std::thread::spawn(move || {
@@ -1141,6 +1140,54 @@ mod tests {
         }
         assert!(exited, "no exit event after kill");
         assert_eq!(mgr.get_term(&id), None, "term removed from map on kill");
+    }
+
+    /* Regression: the flusher used to exit as soon as output flushed while
+    receiver_count() == 0 and no AppHandle was attached, silencing every later
+    on_term_data() subscriber on the same manager (e.g. sequential panes in
+    test_windows_conpty_records_whether_a_mouse_report_arrives). */
+    #[test]
+    fn test_flusher_survives_observer_gap() {
+        let (_host, mgr) = test_manager("flusher-gap");
+        let workspace = ws("flusher-gap");
+        let shell_pref = if cfg!(windows) { Some("cmd") } else { None };
+        let id = mgr
+            .create_term(&workspace.id, &workspace.path, shell_pref)
+            .expect("spawn");
+
+        /* produce output while no on_term_data() receiver is subscribed so the
+        flusher drains a non-empty batch with receiver_count() == 0 */
+        mgr.write_term(&id, "echo BENTOMUX_UNOBSERVED\r\n")
+            .expect("write unobserved");
+        std::thread::sleep(Duration::from_millis(300));
+
+        /* a subsequent subscriber must still receive live output */
+        let mut rx = mgr.on_term_data();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut seen = String::new();
+        let mut last_write: Option<std::time::Instant> = None;
+        while !seen.contains("BENTOMUX_AFTER_GAP") {
+            if std::time::Instant::now() >= deadline {
+                panic!("output stopped after observer gap; saw {seen:?}");
+            }
+            match rx.try_recv() {
+                Ok((_, chunk)) => seen.push_str(&chunk),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                    let due = last_write
+                        .map(|at: std::time::Instant| at.elapsed() >= Duration::from_secs(2))
+                        .unwrap_or(true);
+                    if due {
+                        mgr.write_term(&id, "echo BENTOMUX_AFTER_GAP\r\n")
+                            .expect("write after gap");
+                        last_write = Some(std::time::Instant::now());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => break,
+            }
+        }
+        mgr.kill_term(&id);
     }
 
     /* the feature this daemon exists for: quitting the app must not take the
