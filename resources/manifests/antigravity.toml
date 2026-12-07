@@ -1,21 +1,51 @@
 id = "agy"
-version = "2026.06.24.1"
+version = "2026.12.07.1"
 min_engine_version = 1
-updated_at = "2026-06-24T00:00:00Z"
+updated_at = "2026-12-07T00:00:00Z"
 aliases = ["antigravity", "antigravity-cli"]
 
+# Screens measured against Antigravity CLI 1.5.25. Every blocking picker ends
+# with a `↑/↓ Navigate · …` footer that disappears once it is answered, so the
+# footer gates each blocked rule and stale transcript text cannot keep a pane
+# blocked.
+
+# Tool approval: "Run this command?" / "Allow creation of this file?" /
+# "Accept this file edit?", each answered from a numbered "1. Yes, …" list.
 [[rules]]
 id = "permission_prompt"
 state = "blocked"
 priority = 300
-region = "whole_recent"
+region = "bottom_non_empty_lines(8)"
 visible_blocker = true
-contains = ["requesting permission for:"]
+line_regex = ['^\s*↑/↓ Navigate · ']
 any = [
-  { contains = ["do you want to proceed?"] },
-  { contains = ["tab amend", "edit command"] },
+  { contains = ["requesting permission for:"] },
+  { line_regex = ['^\s*(?:>\s*)?1\.\s+Yes, '] },
 ]
 
+# ask_question tool: "Question 1/2: …" above the option list.
+[[rules]]
+id = "question_prompt"
+state = "blocked"
+priority = 290
+region = "whole_recent"
+visible_blocker = true
+line_regex = [
+  '^\s*Question \d+/\d+: ',
+  '^\s*↑/↓ Navigate · .*esc Skip',
+]
+
+# First launch in an untrusted folder.
+[[rules]]
+id = "trust_folder_prompt"
+state = "blocked"
+priority = 280
+region = "whole_recent"
+visible_blocker = true
+contains = ["do you trust the contents of this project?"]
+line_regex = ['^\s*↑/↓ Navigate · ']
+
+# "⢿  Generating...", "⣯  Running command..."
 [[rules]]
 id = "spinner_working"
 state = "working"

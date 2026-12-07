@@ -340,7 +340,10 @@ const NAME_RE: &[(&str, &str)] = &[
     ("grok", r"^grok(\.exe|\.cmd|\.bat)?$"),
     ("omp", r"^(omp|oh-my-pi)(\.exe|\.cmd|\.bat)?$"),
     ("amp", r"^amp(\.exe|\.cmd|\.bat)?$"),
-    ("antigravity", r"^antigravity(-cli)?(\.exe|\.cmd|\.bat)?$"),
+    (
+        "antigravity",
+        r"^(antigravity(-cli)?|agy)(\.exe|\.cmd|\.bat)?$",
+    ),
     ("cline", r"^cline(\.exe|\.cmd|\.bat)?$"),
     ("devin", r"^devin(-cli)?(\.exe|\.cmd|\.bat)?$"),
     ("hermes", r"^hermes(-agent)?(\.exe|\.cmd|\.bat)?$"),
@@ -846,6 +849,9 @@ mod tests {
             ("copilot", "copilot"),
             ("cursor-agent", "cursor"),
             ("grok", "grok"),
+            ("agy", "antigravity"),
+            ("agy.exe", "antigravity"),
+            ("antigravity-cli", "antigravity"),
         ] {
             assert_eq!(match_agent(name, None), Some(expect), "name {name}");
         }

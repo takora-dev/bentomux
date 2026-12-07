@@ -770,4 +770,153 @@ mod tests {
             busy.rule_id
         );
     }
+    #[test]
+    fn antigravity_real_screens() {
+        /* captured from Antigravity CLI 1.5.25 (`agy`, 120x40 viewport),
+        bottom of each screen; the process name `agy` maps to runtime
+        `antigravity`, which resolves this manifest through its alias. */
+        let m = manifest_for("antigravity").expect("antigravity manifest");
+        const RULE: &str = "────────────────────────────────────────";
+        const STATUS: &str =
+            " pa  |  Claude Opus 5.5 (Medium)  | tok 29.5k/1M (2%) ￭･････････････････････････････";
+        let eval = |lines: &[&str]| {
+            evaluate(
+                &m,
+                &ScreenInput {
+                    osc_title: String::new(),
+                    osc_progress: String::new(),
+                    lines: lines.iter().map(|l| l.to_string()).collect(),
+                },
+            )
+        };
+        let prompt = "> Run exactly this shell command: curl -sI https://example.com";
+        let cases = [
+            (
+                "idle after a turn",
+                &[
+                    prompt,
+                    "● Ran (curl -sI https://example.com) (ctrl+o to expand)",
+                    "  I ran curl -sI https://example.com and it exited with code 0.",
+                    RULE,
+                    "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                    RULE,
+                    STATUS,
+                ][..],
+                None,
+                None,
+            ),
+            (
+                "generating",
+                &[
+                    prompt,
+                    "⢿  Generating...",
+                    RULE,
+                    "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                    RULE,
+                    STATUS,
+                ][..],
+                Some(RunState::Working),
+                Some("spinner_working"),
+            ),
+            (
+                "running a command",
+                &[
+                    prompt,
+                    "● Ran (curl -sI https://example.com) (ctrl+o to expand)",
+                    "⣯  Running command...",
+                    RULE,
+                    "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                    RULE,
+                    STATUS,
+                ][..],
+                Some(RunState::Working),
+                Some("spinner_working"),
+            ),
+            (
+                "command approval",
+                &[
+                    prompt,
+                    "● Ran (curl -sI https://example.com) (ctrl+o to expand)",
+                    "Command",
+                    RULE,
+                    "Requesting permission for:",
+                    "   curl -sI https://example.com",
+                    "Run this command?",
+                    "> 1. Yes, run command",
+                    "  2. No, cancel",
+                    "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+                    STATUS,
+                ][..],
+                Some(RunState::Blocked),
+                Some("permission_prompt"),
+            ),
+            (
+                "file creation approval",
+                &[
+                    "> Create a file named b.txt containing the word hello.",
+                    "● Edited 1 file (b.txt) (ctrl+o to expand)",
+                    "Create file",
+                    RULE,
+                    "/tmp/pb/b.txt  +1",
+                    "  1  +  hello",
+                    "Allow creation of this file?",
+                    "> 1. Yes, allow creation",
+                    "  2. No, deny creation",
+                    "  ↑/↓ Navigate · f full diff",
+                    STATUS,
+                ][..],
+                Some(RunState::Blocked),
+                Some("permission_prompt"),
+            ),
+            (
+                "ask_question",
+                &[
+                    "> Ask me whether I prefer red or blue.",
+                    "? Which color do you prefer?",
+                    "Question",
+                    RULE,
+                    "Question 1/1: Which color do you prefer?",
+                    "> 1. Red",
+                    "  2. Blue",
+                    "  3. Write-in...",
+                    "  ↑/↓ Navigate · enter Select · esc Skip",
+                    STATUS,
+                ][..],
+                Some(RunState::Blocked),
+                Some("question_prompt"),
+            ),
+            (
+                "trust folder",
+                &[
+                    "Accessing workspace:",
+                    "/tmp/pa",
+                    "Do you trust the contents of this project?",
+                    "Antigravity CLI requires permission to read, edit, and execute files here.",
+                    "> Yes, I trust this folder",
+                    "  No, exit",
+                    "  ↑/↓ Navigate · enter Confirm",
+                    STATUS,
+                ][..],
+                Some(RunState::Blocked),
+                Some("trust_folder_prompt"),
+            ),
+        ];
+        for (name, lines, state, rule) in cases {
+            let d = eval(lines);
+            assert_eq!(d.state, state, "{name}: {:?}", d.rule_id);
+            assert_eq!(d.rule_id.as_deref(), rule, "{name}");
+        }
+        /* the answered approval leaves its question text in the transcript
+        but loses the picker footer: that must not stay blocked */
+        let answered = eval(&[
+            "Requesting permission for:",
+            "   curl -sI https://example.com",
+            "> 1. Yes, run command",
+            RULE,
+            "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+            RULE,
+            STATUS,
+        ]);
+        assert_eq!(answered.state, None, "{:?}", answered.rule_id);
+    }
 }
