@@ -488,6 +488,18 @@ export function loadGpuRenderer(term: Terminal): void {
   }
 }
 
+export function openTerminalLink(_event: MouseEvent, uri: string): void {
+  try {
+    const url = new URL(uri);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+    void openUrl(url.href).catch(error => {
+      console.error('[terminal] failed to open link:', error);
+    });
+  } catch (error) {
+    console.error('[terminal] invalid link:', error);
+  }
+}
+
 function createXterm(tabId: string): {
   term: Terminal;
   fit: FitAddon;
@@ -518,6 +530,10 @@ function createXterm(tabId: string): {
     /* apps emit truecolor that assumes a dark canvas; on light backgrounds
        plain white must darken rather than vanish into the page */
     minimumContrastRatio: 3,
+    /* xterm's built-in OSC 8 link provider takes priority over WebLinksAddon
+       and defaults to window.confirm() + window.open(), which does nothing in
+       the Tauri WebView; route OSC 8 clicks through the opener plugin too */
+    linkHandler: { activate: openTerminalLink },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -531,17 +547,7 @@ function createXterm(tabId: string): {
      repairs. Unicode 11 is the table VS Code loads for the same reason. */
   term.loadAddon(new Unicode11Addon());
   term.unicode.activeVersion = '11';
-  term.loadAddon(new WebLinksAddon((_, uri) => {
-    try {
-      const url = new URL(uri);
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
-      void openUrl(url).catch(error => {
-        console.error('[terminal] failed to open link:', error);
-      });
-    } catch (error) {
-      console.error('[terminal] invalid link:', error);
-    }
-  }));
+  term.loadAddon(new WebLinksAddon(openTerminalLink));
   const host = h('div', { class: 'terminal-host', 'data-tab-id': tabId });
 
   // MUST call term.open() before term.element is available
