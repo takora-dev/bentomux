@@ -41,13 +41,13 @@
 :root{
   /* ---- durations ------------------------------------------------ */
   /* one step below fast: hover affordances, colour changes */
-  --motion-instant:.08s;
+  --motion-instant:.05s;
   /* the default: menus, popups, rows, small state changes */
-  --motion-fast:.14s;
+  --motion-fast:.08s;
   /* the standard enter/exit for surfaces */
-  --motion-base:.2s;
+  --motion-base:.1s;
   /* large travel: panels, layout shifts, page changes */
-  --motion-slow:.32s;
+  --motion-slow:.16s;
 
   /* ---- easings -------------------------------------------------- */
   /* decelerating: starts fast, settles. the default for entrances */
@@ -103,7 +103,14 @@
    the browser only discovers the animation once it starts and promotes
    the layer mid-flight, which costs the first frames. Measured on the
    sidebar's row reveal: p95 frame time 52ms without it, 20ms with it
-   — the difference between 20fps and 60fps. */
+   — the difference between 20fps and 60fps.
+
+   But the promotion must not outlast the animation. A layer that is never
+   demoted is composited on every frame of the app from then on, including
+   the frames the WebGL terminal repaints. Measured in WKWebView: the
+   terminal page and the Settings section kept their layer for as long as
+   they lived. `motion.ts` puts `motion-settled` on a surface when its
+   animation ends, and the rule further down drops the promotion then. */
 
 /* the whole content area swaps at once when the route changes. A
    page that fades and lifts into place reads as arriving, where a
@@ -159,6 +166,7 @@
 :root .remote-pop{animation:motion-pop-in var(--motion-fast) var(--ease-spring) both;will-change:transform,opacity}
 :root .ws-flyout{animation:motion-pop-in var(--motion-fast) var(--ease-spring) both;will-change:transform,opacity}
 :root .update-banner{animation:motion-rise-in var(--motion-base) var(--ease-out) both;will-change:transform,opacity}
+:root .update-banner.motion-settled{will-change:auto!important}
 /* the git panel slides in from the edge it is anchored to */
 :root .git-panel-enter{animation:motion-slide-in-right var(--motion-base) var(--ease-out) both;will-change:transform,opacity}
 /* a dialog rises into place. The overlay behind it fades its own alpha
@@ -176,6 +184,19 @@
 :root .motion-enter{animation:motion-rise-in var(--motion-base) var(--ease-out) both;will-change:transform,opacity}
 :root .motion-enter-pop{animation:motion-pop-in var(--motion-fast) var(--ease-spring) both;will-change:transform,opacity}
 :root .motion-enter-fade{animation:motion-fade-in var(--motion-fast) var(--ease-out) both;will-change:opacity}
+
+/* ---- the promotion ends with the animation -----------------------
+   A promoted layer is composited on every frame of the app, so it must
+   not outlive the animation that asked for it. `motion.ts` marks a
+   surface `motion-settled` when its animation ends; the rules below drop
+   the promotion for every surface the motion layer promotes.
+
+   The specificity has to beat the `:root .foo` rules above, so the
+   selector carries `:root` and the class together. */
+:root .motion-settled{will-change:auto!important}
+:root .motion-settled *{will-change:auto!important}
+:root .workspace-child.motion-settled{will-change:auto!important}
+:root .motion-stagger > .motion-settled{will-change:auto!important}
 
 /* The default entrance for a swapped region: a fade with a small
    lift. The lift is what makes it read as movement rather than a

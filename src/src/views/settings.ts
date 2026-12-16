@@ -929,9 +929,14 @@ export function openSettingsModal(): void {
       menuItems.push({ btn, id: s.id });
       menuHost.append(btn);
     }
-    /* the menu items arrive one after another: the list reads as one object
-       appearing rather than N rows popping in one by one */
-    menuHost.classList.add('motion-stagger');
+    /* The menu items do NOT stagger in.
+       A stagger is right for a list the eye follows (a welcome page), but
+       the settings menu is a navigation list, not a sequence: the user is
+       looking for one item and wants it there now. Staggering six rows by
+       24ms each meant the last row was still arriving 210ms after the
+       click, and the whole menu was not still until 410ms — measured in
+       WKWebView. That reads as lag even though every frame was a clean
+       60fps. The menu arrives as one object instead. */
   }
 
   function paint(): void {

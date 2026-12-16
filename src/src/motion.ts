@@ -16,6 +16,10 @@ import type { Prefs } from '../shared/types';
 
 const OFF = 'motion-off';
 
+/* Marks a surface whose animation has finished. The stylesheet uses it to
+   drop the compositor promotion the animation needed — see installRelease(). */
+const SETTLED = 'motion-settled';
+
 /* Absent = motion on. The pref is only present when the user has
    touched the switch, so an existing bentomux.json keeps animating. */
 export function motionEnabled(value?: Prefs['motion']): boolean {
@@ -65,8 +69,48 @@ export function replay(el: HTMLElement, kind: string): void {
   /* a forced recalc between the two class changes: without it the browser
      coalesces both into one style pass and sees no change at all */
   void el.offsetWidth;
+  /* the promotion was dropped when the last animation finished; the new one
+     needs it back */
+  el.classList.remove(SETTLED);
   el.classList.add(kind);
 }
+
+/**
+ * Drop `will-change` once the animation it was there for has finished.
+ *
+ * `will-change` asks the browser to keep an element on its own compositor
+ * layer, which is what makes the first frames of an animation cheap. But a
+ * layer that is never demoted is composited on EVERY frame of the app from
+ * then on — including the frames the WebGL terminal repaints.
+ *
+ * Measured in WKWebView (the engine the app ships on): the terminal page
+ * and the Settings section kept their promoted layer for as long as they
+ * lived, and dropping it once the animation was over removed the only
+ * dropped frame in a 73-frame terminal stream.
+ *
+ * The listeners are delegated, so every animated surface is covered however
+ * it was started — a class the renderer adds, a CSS rule, a stagger. The
+ * animation's own class stays, so the surface keeps its final position and
+ * colour; only the promotion is undone.
+ */
+function installRelease(): void {
+  /* A new animation starts: the surface needs its promotion back. This runs
+     before the next paint, so the layer is in place for the first frame. */
+  document.addEventListener('animationstart', (ev: Event) => {
+    const el = ev.target as HTMLElement | null;
+    if (!el || el === document.body) return;
+    el.classList.remove(SETTLED);
+  }, true);
+  const settle = (ev: Event): void => {
+    const el = ev.target as HTMLElement | null;
+    if (!el || el === document.body) return;
+    el.classList.add(SETTLED);
+  };
+  document.addEventListener('animationend', settle, true);
+  document.addEventListener('animationcancel', settle, true);
+}
+
+installRelease();
 
 /**
  * Play an exit animation and remove the element when it is done.

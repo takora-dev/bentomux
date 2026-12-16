@@ -167,6 +167,8 @@ body.resizing-sidebar,.resizing-sidebar *{cursor:col-resize!important;user-selec
   animation:workspace-reveal var(--motion-base) var(--ease-out) both;
   will-change:transform,opacity;
 }
+/* the promotion ends with the animation — see 05-motion.css */
+.workspace-child.reveal.motion-settled{will-change:auto!important}
 .workspace-child.reveal:nth-child(2){animation-delay:.02s}.workspace-child.reveal:nth-child(3){animation-delay:.04s}.workspace-child.reveal:nth-child(4){animation-delay:.06s}@keyframes workspace-reveal{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
 /* a pane row on its way out of the list: it keeps its place (and its measured
    height, passed in as --leaving-h) and folds shut, so the rows below close the
@@ -185,6 +187,7 @@ body.resizing-sidebar,.resizing-sidebar *{cursor:col-resize!important;user-selec
   will-change:transform,opacity;
   animation:sidebar-row-out var(--motion-base) var(--ease-in) forwards;
 }
+.workspace-child.leaving.motion-settled{will-change:auto!important}
 .workspace-child.leaving .pane-close{display:none}
 @keyframes sidebar-row-out{from{opacity:1;height:var(--leaving-h,42px)}to{opacity:0;height:0;margin-top:0;transform:translateX(-6px)}}
 @media (prefers-reduced-motion:reduce){.workspace-child.leaving{animation-duration:.01s}}

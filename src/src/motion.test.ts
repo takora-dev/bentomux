@@ -78,6 +78,13 @@ describe('motion stylesheet', () => {
     expect(motionCss).toMatch(/@media \(prefers-reduced-motion:reduce\)\{[\s\S]*animation-duration:\.01ms!important/);
   });
 
+  it('drops the compositor promotion once the animation is over', () => {
+    /* the rule has to beat the `:root .foo` rules that set will-change,
+       so it carries :root and the class together */
+    expect(motionCss).toMatch(/:root \.motion-settled\{[^}]*will-change:auto!important/);
+    expect(motionCss).toMatch(/:root \.motion-settled \*\{[^}]*will-change:auto!important/);
+  });
+
   it('puts the exit rules after the entrance rules', () => {
     /* a leaving surface keeps its entrance rule in the cascade. Both have
        the same specificity, so the later rule must be the exit one —
@@ -141,6 +148,33 @@ describe('motion helpers', () => {
     expect(resolved).toBe(true);
     /* the caller must not be left with a class that never animates */
     expect(el.classList.contains('motion-exit')).toBe(false);
+  });
+
+  it('releases the compositor promotion when the animation ends', () => {
+    /* `will-change` keeps an element on its own compositor layer. That is
+       what makes the first frames of an animation cheap, but a layer that
+       is never demoted is composited on every frame of the app from then
+       on — including the frames the WebGL terminal repaints. Measured in
+       WKWebView: the terminal page and the Settings section kept their
+       layer for as long as they lived. */
+    const el = h('div', { class: 'page-enter' });
+    document.body.append(el);
+    replay(el, 'page-enter');
+    expect(el.classList.contains('motion-settled')).toBe(false);
+    el.dispatchEvent(new Event('animationend', { bubbles: true }));
+    expect(el.classList.contains('motion-settled')).toBe(true);
+  });
+
+  it('takes the promotion back when a new animation starts', () => {
+    const el = h('div', { class: 'page-enter' });
+    document.body.append(el);
+    replay(el, 'page-enter');
+    el.dispatchEvent(new Event('animationend', { bubbles: true }));
+    expect(el.classList.contains('motion-settled')).toBe(true);
+    /* a surface that animates again must be promoted again, or its first
+       frames are the slow ones the promotion was there to avoid */
+    el.dispatchEvent(new Event('animationstart', { bubbles: true }));
+    expect(el.classList.contains('motion-settled')).toBe(false);
   });
 
   it('reports motion as suppressed when the switch is off', () => {
