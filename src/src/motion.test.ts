@@ -5,7 +5,6 @@ import {
   applyMotionPref,
   motionEnabled,
   motionSuppressed,
-  systemPrefersReducedMotion,
   replay,
   exitThenRemove,
   playExit,
@@ -15,7 +14,15 @@ import {
 
 const motionCss = readFileSync('src/styles/05-motion.css', 'utf8');
 
-/* The Motion switch is the app's answer to "everything feels broken".
+/* an animationend event carrying the keyframe name — the helper only
+   removes the element when the animation it started is the one that ended */
+const animationEnd = (name: string): Event => {
+  const event = new Event('animationend', { bubbles: false });
+  Object.defineProperty(event, 'animationName', { value: name });
+  return event;
+};
+
+/* The motion layer is the app's answer to "everything feels broken".
    Its job is to make the interface move in one consistent way — and,
    just as important, to stop moving when the user says so. These tests
    cover the two halves of that promise: the switch works, and the
@@ -44,20 +51,6 @@ describe('motion preference', () => {
     applyMotionPref(undefined);
     expect(document.documentElement.classList.contains('motion-off')).toBe(false);
   });
-
-  it('reports motion as suppressed when the switch is off', () => {
-    applyMotionPref(false);
-    expect(motionSuppressed()).toBe(true);
-    applyMotionPref(true);
-    expect(motionSuppressed()).toBe(false);
-  });
-
-  it('reads the OS reduced-motion preference', () => {
-    /* the OS preference is a separate gate: it always wins over the
-       app's own switch, and it is read live so a system change takes
-       effect without a restart */
-    expect(typeof systemPrefersReducedMotion()).toBe('boolean');
-  });
 });
 
 describe('motion stylesheet', () => {
@@ -83,6 +76,16 @@ describe('motion stylesheet', () => {
 
   it('honours the OS reduced-motion preference over everything else', () => {
     expect(motionCss).toMatch(/@media \(prefers-reduced-motion:reduce\)\{[\s\S]*animation-duration:\.01ms!important/);
+  });
+
+  it('puts the exit rules after the entrance rules', () => {
+    /* a leaving surface keeps its entrance rule in the cascade. Both have
+       the same specificity, so the later rule must be the exit one —
+       otherwise a modal would animate in while it animates out. */
+    const enterAt = motionCss.indexOf(':root .motion-enter{');
+    const exitAt = motionCss.indexOf(':root .motion-exit{');
+    expect(enterAt).toBeGreaterThan(-1);
+    expect(exitAt).toBeGreaterThan(enterAt);
   });
 });
 
@@ -139,6 +142,13 @@ describe('motion helpers', () => {
     /* the caller must not be left with a class that never animates */
     expect(el.classList.contains('motion-exit')).toBe(false);
   });
+
+  it('reports motion as suppressed when the switch is off', () => {
+    applyMotionPref(false);
+    expect(motionSuppressed()).toBe(true);
+    applyMotionPref(true);
+    expect(motionSuppressed()).toBe(false);
+  });
 });
 
 describe('swapContent()', () => {
@@ -175,11 +185,3 @@ describe('swapContent()', () => {
     expect(el.classList.contains('motion-swap-in')).toBe(true);
   });
 });
-
-/* an animationend event carrying the keyframe name — the helper only
-   removes the element when the animation it started is the one that ended */
-function animationEnd(name: string): Event {
-  const event = new Event('animationend', { bubbles: false });
-  Object.defineProperty(event, 'animationName', { value: name });
-  return event;
-}

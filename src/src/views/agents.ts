@@ -20,6 +20,7 @@ import type {
   ResourceItem, ResourceKind, ResourceSavePayload,
 } from '../../shared/types';
 import { db } from '../store';
+import { swapContent, enterSwap } from '../motion';
 import { go } from '../router';
 import api from '../../preload/bentomux';
 
@@ -313,7 +314,11 @@ function buildResourceTab(agentId: string, kind: ResourceKind, viewMode: 'cards'
     seg,
     h('button', { class: 'btn primary', onclick: () => showEditor(null) }, '+ New ' + meta.singular));
 
-  function paintList(): void {
+  /* `animate` is true only when the whole list is replaced (the view mode
+     flipped between cards and list). A search keystroke also rebuilds the
+     list, but animating on every character would read as flicker — the
+     rows there are the same rows, just filtered. */
+  function paintList(animate = false): void {
     const q = searchInput.value.trim().toLowerCase();
     const visible = q
       ? allItems.filter(i => (i.name + ' ' + previewOf(kind, i)).toLowerCase().includes(q))
@@ -328,16 +333,20 @@ function buildResourceTab(agentId: string, kind: ResourceKind, viewMode: 'cards'
       grid.append(h('div', { class: 'empty-note' }, `No matches for “${searchInput.value.trim()}”.`));
       return;
     }
-    grid.append(...visible.map(item =>
-      currentView === 'cards' ? resourceCard(kind, item, toggleItem, () => showEditor(item.id)) : resourceRow(kind, item, toggleItem, () => showEditor(item.id))));
+    const rows = visible.map(item =>
+      currentView === 'cards' ? resourceCard(kind, item, toggleItem, () => showEditor(item.id)) : resourceRow(kind, item, toggleItem, () => showEditor(item.id)));
+    if (animate) {
+      swapContent(grid, ...rows);
+    } else {
+      grid.append(...rows);
+    }
   }
 
   function showList(): void {
     mode = 'list';
     confirmDeleteMode = false;
     editingId = null;
-    slot.innerHTML = '';
-    slot.append(h('p', { class: 'resource-lede' }, meta.lede), toolbar, grid);
+    swapContent(slot, h('p', { class: 'resource-lede' }, meta.lede), toolbar, grid);
     paintList();
   }
 
@@ -351,8 +360,7 @@ function buildResourceTab(agentId: string, kind: ResourceKind, viewMode: 'cards'
 
   async function loadAndPaintEditor(): Promise<void> {
     const item = await loadItemForEdit(kind, editingId || undefined);
-    slot.innerHTML = '';
-    slot.append(buildEditorForm(agentId, kind, item));
+    swapContent(slot, buildEditorForm(agentId, kind, item));
   }
 
   function buildEditorForm(agentId: string, kind: ResourceKind, item: ResourceItem | null): HTMLElement {
@@ -466,10 +474,13 @@ function buildResourceTab(agentId: string, kind: ResourceKind, viewMode: 'cards'
     if (currentView === m) return;
     currentView = m;
     syncSeg(seg, m);
-    paintList();
+    /* the whole list is replaced when the view mode flips, so it arrives
+       with motion — the same shape of change as switching a Settings
+       section */
+    paintList(true);
   }
 
-  searchInput.addEventListener('input', paintList);
+  searchInput.addEventListener('input', () => paintList());
 
   /* initial render: list view, then async-load items */
   showList();
@@ -531,18 +542,19 @@ export function agentDetailPage(agentId: string, initialTab: SubTab): HTMLElemen
       skills: nextView.capabilities.skills,
       mcp: nextView.capabilities.mcp,
     };
-    body.innerHTML = '';
-    body.append(buildSubTabBar(agentId, tab, enabled));
     const tabBody = tab === 'model'
       ? buildModelTab(agentId, nextView, (v) => paintTab(v, tab))
       : buildResourceTab(agentId, tab, 'cards');
-    body.append(tabBody);
+    /* The bar is the control: it is replaced without motion, so the user
+       always sees where they are, and only the body — the thing that
+       changed — arrives with motion. */
+    body.replaceChildren(buildSubTabBar(agentId, tab, enabled), tabBody);
+    enterSwap(tabBody);
   }
 
   function paintHead(nextView: AgentConfigView): void {
-    head.innerHTML = '';
     const agent = db.agents?.find(a => a.id === agentId) || null;
-    head.append(
+    swapContent(head,
       h('div', { class: 'agent-detail-id' },
         markup('span', { class: 'agent-card-avatar' }, IC.bot),
         h('div', { class: 'grow' },

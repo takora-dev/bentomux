@@ -32,7 +32,7 @@ export function welcomePage(): HTMLElement {
   );
 
   return h('div', { class: 'page welcome-page' },
-    h('div', { class: 'welcome-inner' },
+    h('div', { class: 'welcome-inner motion-stagger' },
       markup('div', { class: 'welcome-logo' }, LOGO_SVG),
       h('h1', { class: 'welcome-title' }, 'Bentomux'),
       h('p', { class: 'welcome-sub' }, 'Calm desktop for AI agent workspaces'),

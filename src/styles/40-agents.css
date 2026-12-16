@@ -103,13 +103,21 @@
   margin-bottom:14px;
 }
 .agent-subtab{
+  position:relative;
   display:inline-flex;align-items:center;gap:6px;
   padding:6px 11px;border:1px solid var(--line);border-radius:var(--r-md);
   background:var(--surface);color:var(--ink-2);cursor:pointer;font-size:12.5px;
-  transition:border-color .1s,color .1s,background .1s;
+  transition:border-color .1s,color var(--motion-fast) var(--ease-out),
+    background var(--motion-fast) var(--ease-out),box-shadow var(--motion-fast) var(--ease-out);
 }
 .agent-subtab:hover:not(.off):not(:disabled){border-color:var(--accent);color:var(--accent)}
-.agent-subtab.active{border-color:var(--accent);background:var(--accent-tint);color:var(--accent-ink);font-weight:550}
+/* the active tab lifts a hair and gains a soft accent glow, so switching
+   tabs reads as a change of place rather than a repaint */
+.agent-subtab.active{
+  border-color:var(--accent);background:var(--accent-tint);color:var(--accent-ink);font-weight:550;
+  transform:translateY(-1px);
+  box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 22%,transparent);
+}
 .agent-subtab.off,.agent-subtab:disabled{opacity:.4;cursor:default}
 .agent-subtab .ic{width:13px;height:13px}
 

@@ -9,6 +9,7 @@ import { render, repaintContent, renderSidebar } from '../render';
 import { disposeTerminal, mostRecentPane, resetPaneRatio } from './terminal';
 import { openContextMenu } from '../components/menu';
 import { openModal } from '../components/modal';
+import { playExit } from '../motion';
 import { refreshChangesPill } from './gitPanel';
 import { tabRenderer } from '../plugin/registry';
 import { ensureActive, pluginDisplayName } from '../plugin/loader';
@@ -17,6 +18,16 @@ import { IC } from '../icons';
 import api from '../../preload/bentomux';
 
 const TAB_TITLE_MAX = 80;
+
+/* The tab that was active at the last strip repaint. The strip is rebuilt
+   from scratch on every render, so a tab that becomes active has to be
+   animated explicitly — otherwise the active tab would just appear, and the
+   switch would read as a jump. The previous id is kept so a repaint of the
+   same active tab (a status tick, a rename) does not re-animate it. */
+let lastActiveTabId: string | null = null;
+/* the tab that animates in during the current repaint; set by renderTabs
+   before the buttons are built, read by tabButton. */
+let enteringTabId: string | null = null;
 
 export function tabFor(id: string | null): TabEntry | undefined {
   return ui.tabs.find(t => t.id === id);
@@ -630,9 +641,13 @@ function tabButton(t: TabEntry): HTMLElement {
       ? t.route.oid
       : [workspaceLabel(t.workspaceId), title, t.title ?
         'Double-click to rename' : ''].filter(Boolean).join('\n');
+  /* the strip is rebuilt from scratch on every render, so the tab that just
+     became the active one is animated explicitly — a tab that was already
+     active must not re-animate on the next status tick */
+  const becameActive = t.id === ui.activeTab && t.id === enteringTabId;
   return h('button',
     {
-      class: 'tab' + (t.id === ui.activeTab ? ' active' : ''),
+      class: 'tab' + (t.id === ui.activeTab ? ' active' : '') + (becameActive ? ' tab-enter' : ''),
       title: tooltip,
       dataset: { tab: t.id },
       /* no-op on an already-active tab: render() rebuilds the strip,
@@ -718,6 +733,11 @@ export function renderTabs(): void {
   strip.classList.add('tabstrip');
   $('#titlebar').classList.add('has-tabs');
   strip.innerHTML = '';
+  /* remember the active tab BEFORE the buttons are built: the build reads
+     this to decide which tab animates in, and the value is refreshed at the
+     end of this function for the next repaint. */
+  enteringTabId = ui.activeTab && ui.activeTab !== lastActiveTabId ? ui.activeTab : null;
+  lastActiveTabId = ui.activeTab;
   const prof = activeProfile();
   const visibleTabs = ui.tabs.filter(t => {
     if (t.route.view !== 'terminal' && t.route.view !== 'diff'

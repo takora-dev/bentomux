@@ -15,6 +15,7 @@ import { rel, abs } from '../time';
 import type { GitCommitDetail, GitCommitFile, GitRef } from '../../shared/types';
 import { diffBody, errorBody } from './diff';
 import { formatStatusBadge, fileRowTitle } from './gitPanel';
+import { swapContent } from '../motion';
 import api from '../../preload/bentomux';
 
 function refChip(ref: GitRef): HTMLElement {
@@ -133,15 +134,13 @@ export function commitPage(workspaceId: string, oid: string, short: string): HTM
       /* the header is rebuilt in place so the subject and author appear without
          re-mounting the page (which would drop the tab's scroll position) */
       wrap.replaceChild(head(detail, short, onBack), wrap.firstElementChild as Node);
-      slot.innerHTML = '';
       if (!detail.isRepo) {
-        slot.append(errorBody('Not a git repository.'));
+        swapContent(slot, errorBody('Not a git repository.'));
         return;
       }
-      slot.append(detailBody(detail, workspaceId));
+      swapContent(slot, detailBody(detail, workspaceId));
     } catch (e: unknown) {
-      slot.innerHTML = '';
-      slot.append(errorBody(e instanceof Error ? e.message : String(e)));
+      swapContent(slot, errorBody(e instanceof Error ? e.message : String(e)));
     }
   })();
 

@@ -4,7 +4,7 @@
    root renderer from importing each other. */
 
 import { ui, type Route } from './state';
-import type { PaneNode } from '../shared/split-tree';
+import { leafIds, type PaneNode } from '../shared/split-tree';
 
 let rootFn: (() => void) | null = null;
 let contentFn: ((route: Route) => void) | null = null;
@@ -20,6 +20,13 @@ let mountedPage: string | null = null;
    pageKey() identical while making the mounted DOM stale, so the record of
    what is on screen has to carry the tree's shape as well. */
 let mountedTree: string | null = null;
+/* the leaf ids of the mounted tree — the panes that were on screen before the
+   last repaint. A pane that is not in this list is new (a split), and the
+   motion layer uses that to animate only the pane that appeared instead of
+   fading the whole page. */
+let mountedLeaves: string[] = [];
+/* the panes that appeared in the last repaint — the ones a split added. */
+let newLeaves: string[] = [];
 
 export function pageKey(route: Route): string {
   switch (route.view) {
@@ -47,8 +54,33 @@ function shapeOf(node: PaneNode): string {
 
 /** Called by the content renderer once it has put a page in the DOM. */
 export function noteMountedPage(route: Route): void {
+  const next = treeLeaves(route);
+  /* a pane is "new" when it was not on screen before this repaint and the
+     page itself did not change — that is exactly the split case. On a page
+     change every pane is new, but the page as a whole animates instead, so
+     animating the panes too would double the movement. */
+  const samePage = pageKey(route) === mountedPage;
+  newLeaves = samePage ? next.filter(id => !mountedLeaves.includes(id)) : [];
   mountedPage = pageKey(route);
   mountedTree = treeShape(route);
+  mountedLeaves = next;
+}
+
+/** The panes that appeared in the last repaint (a split). */
+export function currentNewLeaves(): readonly string[] {
+  return newLeaves;
+}
+
+/** The page key currently on screen, or null before the first paint. */
+export function currentPageKey(): string | null {
+  return mountedPage;
+}
+
+/* the pane ids of a terminal route's tree; empty for every other view */
+function treeLeaves(route: Route): string[] {
+  if (route.view !== 'terminal') return [];
+  const entry = ui.tabs.find(t => t.route.view === 'terminal' && t.route.tabId === route.tabId);
+  return entry?.tree ? leafIds(entry.tree) : [route.tabId];
 }
 
 /** True when the DOM already shows exactly this page, pane tree included. */

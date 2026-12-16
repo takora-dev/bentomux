@@ -14,7 +14,7 @@ import { h, $ } from '../dom';
 import { ic } from '../icons';
 import { openContextMenu, type MenuEntry } from '../components/menu';
 import { emitPaneFocused } from '../main';
-import { renderSidebar } from '../render';
+import { renderSidebar, currentNewLeaves } from '../render';
 import { leafIds, type PaneNode } from '../../shared/split-tree';
 import type { FileDropEvent } from '../../shared/types';
 import { db } from '../store';
@@ -107,6 +107,9 @@ let appEvents = new AbortController();
 const MIN_RATIO_PCT = 15;
 const MAX_RATIO_PCT = 85;
 const FOCUS_TOGGLE_SELECTOR = '.workspace-child[data-pane]';
+/* the panes that appeared in the current repaint (a split). Set by
+   terminalPage() from the render registry before the tree is mounted. */
+let newPanes = new Set<string>();
 
 /* POSIX single-quote escaping (same rules as Python's shlex.quote): keeps
    spaces, quotes, `$`, backticks and globs in a path from being re-read by
@@ -999,6 +1002,11 @@ function mountAxis(parent: HTMLElement, node: PaneNode): HTMLElement {
   if (node.kind === 'leaf') {
     const live = ensureLive(node.id);
     const pane = h('div', { class: 'pane', 'data-pane': node.id });
+    /* a pane that was not on screen before this repaint is new — the result
+       of a split — so it grows into place instead of appearing at full size.
+       Panes that were already there are left alone: the page around them is
+       unchanged, and re-animating them would flash the whole tab. */
+    if (newPanes.has(node.id)) pane.classList.add('pane-enter');
     parent.append(pane);
     const move = (targetId: string, side: PaneSide): void => {
       void moveTerminalPane(node.id, targetId, side === 'left' || side === 'right' ? 'v' : 'h', side === 'left' || side === 'top');
@@ -1063,6 +1071,11 @@ export function terminalPage(start: PaneNode | string): HTMLElement {
 
     const ids = typeof start === 'string' ? [start] : leafIds(start);
     const pageLives = ids.map(id => ensureLive(id));
+
+    /* the panes a split just added (the render registry knows which ones were
+       not on screen before this repaint). They grow into place; the panes that
+       were already there are untouched. */
+    newPanes = new Set(currentNewLeaves());
 
     /* refresh palette in case the theme toggled since creation */
     for (const live of pageLives) {

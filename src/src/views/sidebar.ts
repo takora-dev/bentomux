@@ -14,6 +14,7 @@ import {
   clearTerminalSelections,
 } from './terminal';
 import { openModal, field } from '../components/modal';
+import { exitThenRemove } from '../motion';
 import { closeContextMenu, contextMenuAnchoredTo, openContextMenu, type MenuEntry } from '../components/menu';
 import { openSearchModal } from './search';
 import { remoteDockButton } from './remote';
@@ -1076,7 +1077,11 @@ function workspaceStatus(wsId: string): string | null {
 
 export function closeRailFlyout(): void {
   if (railCloseTimer != null) { clearTimeout(railCloseTimer); railCloseTimer = null; }
-  railFlyout?.remove();
+  /* the flyout fades out rather than disappearing; it is removed when the
+     animation ends (a timer is the fallback for a suppressed animation) */
+  const flyout = railFlyout;
+  railFlyout = null;
+  if (flyout) exitThenRemove(flyout, 'motion-exit-pop', 'motion-pop-out', 200);
   railFlyout = null;
   railFlyoutWs = null;
   railFlyoutAnchor = null;

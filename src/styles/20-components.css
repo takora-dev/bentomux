@@ -551,7 +551,7 @@ html.drag-on, html.drag-on *{cursor:grabbing !important;user-select:none !import
 .terminal-host{position:absolute;inset:0;contain:layout paint}
 .mux-body{contain:layout paint}
 .terminal-host.drop-active{outline:2px dashed var(--accent);outline-offset:-3px}
-.mux-body.split .terminal-host{margin:var(--term-pad);padding:var(--term-pad-in);border:1px solid var(--line);border-radius:var(--r-md);box-sizing:content-box;transition:border-color .12s,opacity .12s}
+.mux-body.split .terminal-host{margin:var(--term-pad);padding:var(--term-pad-in);border:1px solid var(--line);border-radius:var(--r-md);box-sizing:content-box;transition:border-color .12s,opacity var(--motion-base) var(--ease-out)}
 .terminal-page .mux-body{position:relative;margin:0;overflow:hidden}
 .xterm,.xterm .xterm-viewport,.xterm .xterm-screen{border-radius:0}
 /* Keep xterm's native viewport in charge of scrollback. Hiding overflow
@@ -580,9 +580,21 @@ body.terminal-pane-dragging,body.terminal-pane-dragging *{cursor:grabbing!import
 .pane[data-drop-side="right"]::after{left:50%}
 .pane[data-drop-side="top"]::after{bottom:50%}
 .pane[data-drop-side="bottom"]::after{top:50%}
-.pane-divider{flex:0 0 3px;cursor:col-resize;transition:background .12s}
+/* The divider glows when it is grabbed, so the drag has a visible handle
+   instead of a 3px line the pointer may not be on. The glow is drawn
+   with box-shadow rather than a wider element: the divider sits between
+   two panes, so changing its width would move the split the user is
+   dragging. */
+.pane-divider{
+  flex:0 0 3px;cursor:col-resize;
+  background:transparent;
+  transition:background .12s,box-shadow var(--motion-fast) var(--ease-out);
+}
 .split-axis.stacked > .pane-divider{cursor:row-resize}
 .pane-divider:hover,body.resizing-panes .pane-divider,body.resizing-stacked .pane-divider{background:var(--accent)}
+body.resizing-panes .pane-divider,body.resizing-stacked .pane-divider{
+  box-shadow:0 0 0 1px var(--accent),0 0 8px color-mix(in srgb,var(--accent) 55%,transparent);
+}
 body.resizing-panes{cursor:col-resize;user-select:none}
 body.resizing-stacked{cursor:row-resize;user-select:none}
 /* Blend the neutral focus edge into the regular border for a softer cue. */

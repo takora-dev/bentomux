@@ -8,7 +8,7 @@ import { $, $$, h, markup } from './dom';
 import { rel, abs } from './time';
 import { ui, type Route, type TabEntry } from './state';
 import { db, setDb, branches, runtime, activity } from './store';
-import { registerRenderers, render, repaintContent, noteMountedPage, pageKey, pageIsMounted } from './render';
+import { registerRenderers, render, repaintContent, noteMountedPage, pageKey, pageIsMounted, currentPageKey } from './render';
 import { renderTabs, activate, stepHistory, registerRestoredTab, closeFocusedPaneOrTab } from './views/tabs';
 import { openAddWorkspaceMenu, renderSidebar, patchPaneStatuses, toggleGitPanel, closeRailFlyout } from './views/sidebar';
 import { welcomePage, disposeWidgets } from './views/welcome';
@@ -22,7 +22,7 @@ import {
   parkTerminalPage,
 } from './views/terminal';
 import { initKeyboard } from './keyboard';
-import { applyMotionPref } from './motion';
+import { applyMotionPref, replay } from './motion';
 import { refreshChangesPill, startPillHeartbeat } from './views/gitPanel';
 import { initAgentEvents } from './views/agent-events';
 import { ensureNotifyPermission } from './notify-permission';
@@ -235,6 +235,10 @@ function findTerminalEntry(route: Route): TabEntry | undefined {
 }
 
 function renderContentInner(route: Route): void {
+  /* was a different page on screen before this repaint? A page change is the
+     moment the motion layer animates; a repaint of the same page (a rename, a
+     status tick) must not re-animate, or the whole view would flicker. */
+  const pageChanged = currentPageKey() !== pageKey(route);
   noteMountedPage(route);
   /* detach live panes before the innerHTML = '' below orphans them */
   parkTerminalPage();
@@ -250,14 +254,28 @@ function renderContentInner(route: Route): void {
     body.innerHTML = '';
     const start = entry && entry.route.view === 'terminal' ? (entry.tree ?? entry.route.tabId) : route.tabId;
     const result = terminalPage(start);
-    body.append(exists ? result : h('div', { class: 'page' }, h('p', {}, 'Terminal not found.')));
+    const page = exists ? result : h('div', { class: 'page' }, h('p', {}, 'Terminal not found.'));
+    body.append(page);
+    /* the terminal fades rather than lifts: a transform on an ancestor of the
+       xterm canvas scales the glyphs, which reads as blur on a terminal */
+    if (pageChanged) replay(page, 'page-enter-fade');
   } else if (route.view === 'welcome') {
     body.innerHTML = '';
-    body.append(welcomePage());
+    const page = welcomePage();
+    body.append(page);
+    /* The welcome page is the app's dashboard and the first thing a new
+       user sees, so it always arrives with motion — including on the
+       rebuilds a plugin registry change triggers. The other pages only
+       animate when the route actually changed: a repaint of the same
+       page (a theme switch) must not re-animate, or the whole view
+       would flicker. */
+    replay(page, 'page-enter');
   } else if (route.view === 'agents') {
     ui.route = { view: 'welcome' };
     body.innerHTML = '';
-    body.append(welcomePage());
+    const page = welcomePage();
+    body.append(page);
+    replay(page, 'page-enter');
   } else if (route.view === 'agentDetail') {
     /* the agent detail page is a drill-down most sessions never reach, so its
        module (and the resource editors it pulls in) loads on first open */
@@ -267,7 +285,9 @@ function renderContentInner(route: Route): void {
     void import('./views/agents').then(m => {
       if (pageKey(ui.route) !== wanted) return;
       body.innerHTML = '';
-      body.append(m.agentDetailPage(route.agentId, route.tab));
+      const page = m.agentDetailPage(route.agentId, route.tab);
+      body.append(page);
+      if (pageChanged) replay(page, 'page-enter');
     });
   } else if (route.view === 'diff') {
     /* shiki (core + grammars, ~1.3 MB) loads lazily with the diff view —
@@ -278,7 +298,9 @@ function renderContentInner(route: Route): void {
     void import('./views/diff').then(m => {
       if (ui.route.view !== 'diff' || ui.route.workspaceId !== route.workspaceId || ui.route.path !== route.path || !!ui.route.staged !== !!route.staged) return;
       body.innerHTML = '';
-      body.append(m.diffPage(route.workspaceId, route.path, route.staged));
+      const page = m.diffPage(route.workspaceId, route.path, route.staged);
+      body.append(page);
+      if (pageChanged) replay(page, 'page-enter');
     });
   } else if (route.view === 'commit') {
     c.classList.add('fullbleed');
@@ -287,7 +309,9 @@ function renderContentInner(route: Route): void {
     void import('./views/commit').then(m => {
       if (ui.route.view !== 'commit') return;
       body.innerHTML = '';
-      body.append(m.commitPage(route.workspaceId, route.oid, route.short));
+      const page = m.commitPage(route.workspaceId, route.oid, route.short);
+      body.append(page);
+      if (pageChanged) replay(page, 'page-enter');
     });
   } else if (route.view === 'plugin') {
     /* a plugin tab renders into a host element it is given. The renderer is

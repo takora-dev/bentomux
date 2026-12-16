@@ -15,6 +15,7 @@ import type {
 import api from '../../preload/bentomux';
 import { openModal } from '../components/modal';
 import { openContextMenu } from '../components/menu';
+import { swapContent } from '../motion';
 import { selectGitFile } from '../../shared/git-selection';
 import { gitActionTargets, gitChangeRows, hasStagedChanges, type GitChangeGroup, type GitChangeRow } from '../../shared/git-changes';
 
@@ -429,7 +430,9 @@ function buildHistory(state: PanelState, paint: () => void): HTMLElement {
          loaded: only swap in place if this container is still on screen */
       if (!body.isConnected) return;
       markActive(state.graph.node, activeCommitOid());
-      body.replaceChildren(state.graph.node);
+      /* the commit graph arrives after git answers; the placeholder it
+         replaces gives way to it with motion */
+      swapContent(body, state.graph.node);
     });
   }
   return wrap;
@@ -548,7 +551,7 @@ export function gitPanelPage(): HTMLElement {
     return mounted.root;
   }
 
-  const root = h('div', { class: 'git-panel-root' });
+  const root = h('div', { class: 'git-panel-root git-panel-enter' });
 
   const state: PanelState = {
     status: null, remote: null, history: null, graph: null, loading: false, inflight: false,

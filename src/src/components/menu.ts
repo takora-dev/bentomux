@@ -79,6 +79,12 @@ export function closeContextMenu(): void {
   dismiss = new AbortController();
   dismissFn = null;
   keyFn = null;
+  /* The menu leaves at once. It is dismissed by a click on one of its own
+     rows, so the user is waiting for the action behind it — an exit
+     animation would keep a live role="menu" (or role="listbox") in the DOM
+     after the menu was dismissed, which is both a stale-accessibility-tree
+     hazard and a stray click target. The motion lives on the entrance,
+     which is what the eye actually notices. */
   current?.remove();
   current = null;
   const callback = onClosed;
@@ -122,7 +128,7 @@ function openSubmenu(menu: HTMLElement, owner: HTMLElement, entries: MenuEntry[]
 }
 
 function buildMenu(entries: MenuEntry[], isSub: boolean): HTMLElement {
-  const menu = h('div', { class: 'ctx-menu' + (isSub ? ' ctx-sub' : ''), role: 'menu' });
+  const menu = h('div', { class: 'ctx-menu' + (isSub ? ' ctx-sub' : '') + ' ctx-enter', role: 'menu' });
   for (const entry of entries) {
     if ('sep' in entry) { menu.append(h('div', { class: 'ctx-sep' })); continue; }
     const tip = entry.title ?? entry.hint;

@@ -27,6 +27,7 @@ import {
   type PluginStatus,
 } from '../plugin/loader';
 import { describeNetwork, describePermissions } from '../plugin/facade';
+import { swapContent } from '../motion';
 import { restartApp } from '../updates';
 import type {
   PluginManifest,
@@ -45,19 +46,16 @@ export function buildPluginsSection(_paint: () => void): HTMLElement {
   const host = h('div', { class: 'plugin-studio' });
 
   const render = (): void => {
-    host.innerHTML = '';
-    host.append(studioHeader(render));
-
     const plugins = pluginStatuses();
     if (!plugins.length) {
-      host.append(
+      swapContent(host,
+        studioHeader(render),
         h('p', { class: 'plugin-empty' },
           'No plugins installed. A plugin can add topbar buttons, sidebar entries, ' +
-          'tabs, modals, widgets, commands, and background services.'),
-      );
+          'tabs, modals, widgets, commands, and background services.'));
       return;
     }
-    for (const plugin of plugins) host.append(pluginRow(plugin, render));
+    swapContent(host, studioHeader(render), ...plugins.map(plugin => pluginRow(plugin, render)));
   };
 
   /* activation is lazy, so a plugin's status moves from "Not started" to

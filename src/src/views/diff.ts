@@ -11,6 +11,7 @@ import { ui } from '../state';
 import type { GitFileDiff } from '../../shared/types';
 import { detectLang } from './highlight/lang';
 import { tokenize } from './highlight/tokenize';
+import { swapContent } from '../motion';
 import api from '../../preload/bentomux';
 
 type LineKind = 'add' | 'del' | 'ctx' | 'hunk';
@@ -172,16 +173,16 @@ export function diffPage(workspaceId: string, filePath: string, staged = false):
   void (async () => {
     try {
       const d = await api.gitDiff(workspaceId, filePath, staged);
-      slot.innerHTML = '';
       if (!d.isRepo) {
-        slot.append(errorBody('Not a git repository.'));
+        swapContent(slot, errorBody('Not a git repository.'));
         return;
       }
       const file = d.files[0] ?? null;
-      slot.append(diffBody(file, filePath));
+      /* the diff arrives after git answers: the placeholder is replaced by
+         the real thing, and that swap gets motion */
+      swapContent(slot, diffBody(file, filePath));
     } catch (e: unknown) {
-      slot.innerHTML = '';
-      slot.append(errorBody(e instanceof Error ? e.message : String(e)));
+      swapContent(slot, errorBody(e instanceof Error ? e.message : String(e)));
     }
   })();
 

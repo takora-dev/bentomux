@@ -100,11 +100,19 @@ body.resizing-sidebar,.resizing-sidebar *{cursor:col-resize!important;user-selec
   display:flex;align-items:center;gap:8px;
   width:100%;height:30px;padding:0 9px;
   border-radius:var(--r-md);color:var(--ink-2);
-  transition:background .1s,color .1s;
+  transition:background var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
   user-select:none;
 }
 .nav-item:hover{background:var(--tint);color:var(--ink)}
-.nav-item.active{background:var(--selection-bg);color:var(--accent-ink);font-weight:550}
+/* The active row slides a hair to the right: the marker says "you are
+   here" by moving, not just by changing colour. A colour change alone
+   is easy to miss when the eye is already on the row. */
+.nav-item.active{
+  background:var(--selection-bg);color:var(--accent-ink);font-weight:550;
+  transform:translateX(2px);
+}
 /* keep hover/active backgrounds from visually merging between stacked rows */
 .nav-item + .nav-item{margin-top:3px}
 .nav-item .ic{display:flex;flex:0 0 auto;opacity:.75}
@@ -146,11 +154,11 @@ body.resizing-sidebar,.resizing-sidebar *{cursor:col-resize!important;user-selec
 .agent-sep{color:var(--line-2)}.workspace-child{height:42px;position:relative;cursor:grab;touch-action:none}.workspace-child:active{cursor:grabbing}.workspace-child.drop-above,.workspace-child.drop-below{background:color-mix(in srgb,var(--accent) 8%,transparent)}.pane-close{display:flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;border-radius:var(--r-sm);color:var(--ink-3);font-size:16px;line-height:1;opacity:0;cursor:pointer}
 /* a clickable control inside a draggable row must not inherit the row's grab
    cursor; the row's own cursor rule is more specific, so restate it here */
-.workspace-child .pane-close,.ws-flyout .pane-close{cursor:pointer}.workspace-child:hover .pane-close,.workspace-child:focus-visible .pane-close,.pane-close:focus-visible{opacity:1}.pane-close:hover{background:var(--tint);color:var(--ink)}.workspace-child.drop-above::before,.workspace-child.drop-below::after{content:"";position:absolute;left:12px;right:8px;height:3px;border-radius:var(--r-sm);background:var(--accent);box-shadow:0 0 7px color-mix(in srgb,var(--accent) 55%,transparent);pointer-events:none;z-index:2}.workspace-child.drop-above::before{top:-2px}.workspace-child.drop-below::after{bottom:-2px}.workspace-child.reveal{animation:workspace-reveal .22s ease both}.workspace-child.reveal:nth-child(2){animation-delay:.02s}.workspace-child.reveal:nth-child(3){animation-delay:.04s}.workspace-child.reveal:nth-child(4){animation-delay:.06s}@keyframes workspace-reveal{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.workspace-child .pane-close,.ws-flyout .pane-close{cursor:pointer}.workspace-child:hover .pane-close,.workspace-child:focus-visible .pane-close,.pane-close:focus-visible{opacity:1}.pane-close:hover{background:var(--tint);color:var(--ink)}.workspace-child.drop-above::before,.workspace-child.drop-below::after{content:"";position:absolute;left:12px;right:8px;height:3px;border-radius:var(--r-sm);background:var(--accent);box-shadow:0 0 7px color-mix(in srgb,var(--accent) 55%,transparent);pointer-events:none;z-index:2}.workspace-child.drop-above::before{top:-2px}.workspace-child.drop-below::after{bottom:-2px}.workspace-child.reveal{animation:workspace-reveal var(--motion-base) var(--ease-out) both}.workspace-child.reveal:nth-child(2){animation-delay:.02s}.workspace-child.reveal:nth-child(3){animation-delay:.04s}.workspace-child.reveal:nth-child(4){animation-delay:.06s}@keyframes workspace-reveal{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 /* a pane row on its way out of the list: it keeps its place (and its measured
    height, passed in as --leaving-h) and folds shut, so the rows below close the
    gap instead of the row blinking out between two paints */
-.workspace-child.leaving{pointer-events:none;overflow:hidden;animation:sidebar-row-out .2s ease forwards}
+.workspace-child.leaving{pointer-events:none;overflow:hidden;animation:sidebar-row-out var(--motion-base) var(--ease-in) forwards}
 .workspace-child.leaving .pane-close{display:none}
 @keyframes sidebar-row-out{from{opacity:1;height:var(--leaving-h,42px)}to{opacity:0;height:0;margin-top:0;transform:translateY(-6px)}}
 @media (prefers-reduced-motion:reduce){.workspace-child.leaving{animation-duration:.01s}}

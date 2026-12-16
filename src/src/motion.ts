@@ -43,15 +43,6 @@ export function applyMotionPref(value?: Prefs['motion']): void {
   root.classList.toggle(OFF, !motionEnabled(value));
 }
 
-/**
- * True when nothing should animate: the user turned motion off, or
- * the OS asked for reduced motion.
- */
-export function motionSuppressed(): boolean {
-  if (document.documentElement.classList.contains('motion-off')) return true;
-  return systemPrefersReducedMotion();
-}
-
 /* ---------------- entrance and exit helpers ----------------
    The stylesheet owns the timing; these helpers only decide *when*
    a surface enters, and when a departing one is actually removed.
@@ -124,6 +115,15 @@ export function playExit(el: HTMLElement, kind: string, animationName: string, t
     window.setTimeout(finish, timeoutMs);
     el.classList.add(kind);
   });
+}
+
+/**
+ * True when nothing should animate: the user turned motion off, or
+ * the OS asked for reduced motion.
+ */
+export function motionSuppressed(): boolean {
+  if (document.documentElement.classList.contains('motion-off')) return true;
+  return systemPrefersReducedMotion();
 }
 
 /* ---------------- content swaps ----------------

@@ -20,6 +20,10 @@ export function installTooltips(): () => void {
     timer = undefined;
     observer?.disconnect();
     observer = null;
+    /* The bubble leaves at once. A tooltip is dismissed because the pointer
+       moved on or the window scrolled — the user is already looking
+       somewhere else, and a fading bubble would trail the pointer. The
+       motion lives on the entrance, which is what the eye catches. */
     bubble?.remove();
     bubble = null;
     if (anchor) {

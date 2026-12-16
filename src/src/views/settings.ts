@@ -7,7 +7,7 @@ import { currentModal, field, openModal } from '../components/modal';
 import { selectEl } from '../components/select';
 import { openContextMenu, closeContextMenu, contextMenuAnchoredTo } from '../components/menu';
 import { toggleSeg } from '../components/toggle';
-import { applyMotionPref, motionEnabled } from '../motion';
+import { applyMotionPref, motionEnabled, swapContent } from '../motion';
 import { appearanceEffectsControls } from '../components/appearance-effects';
 import { applyAppearanceEffects } from '../appearance-effects';
 import { ic, IC } from '../icons';
@@ -932,18 +932,18 @@ export function openSettingsModal(): void {
   function paint(): void {
     const section = sections.find(s => s.id === activeId) ?? sections[0];
     const wanted = section.id;
-    contentHost.innerHTML = '';
     const built = section.build(paint);
     if (built instanceof HTMLElement) {
-      contentHost.append(built);
+      /* the section arrives rather than appearing: the content panel is
+         replaced wholesale, and a hard swap reads as a flicker */
+      swapContent(contentHost, built);
     } else {
       /* a section that fetches its own module paints a placeholder first, then
          swaps in — unless the user moved on to another section meanwhile */
-      contentHost.append(h('p', { class: 'settings-loading' }, 'Loading…'));
+      swapContent(contentHost, h('p', { class: 'settings-loading' }, 'Loading…'));
       void built.then(el => {
         if (activeId !== wanted) return;
-        contentHost.innerHTML = '';
-        contentHost.append(el);
+        swapContent(contentHost, el);
       });
     }
     for (const { btn, id } of menuItems) btn.classList.toggle('active', id === activeId);
