@@ -9,6 +9,7 @@
    an open panel. */
 
 import { h } from '../dom';
+import { segControl } from '../components/seg';
 import { field } from '../components/modal';
 import { ic } from '../icons';
 import type { RemotePairing } from '../../shared/types';
@@ -21,12 +22,6 @@ let panel: HTMLElement | null = null;
 let panelDismiss = new AbortController();
 let pollTimer = 0;
 let pollAttempt = 0;
-
-function syncSeg(seg: HTMLElement, onIndex: 0 | 1): void {
-  const [first, second] = seg.children as HTMLCollectionOf<HTMLElement>;
-  first.classList.toggle('on', onIndex === 0);
-  second.classList.toggle('on', onIndex === 1);
-}
 
 function updateDockDot(): void {
   const dot = document.querySelector('.sidebar-remote .dock-dot');
@@ -107,6 +102,9 @@ function openPanel(): void {
 }
 
 function closePanel(): void {
+  /* The panel leaves at once: it is dismissed by a click outside it, and
+     the user is waiting for whatever they clicked. The motion lives on the
+     entrance, which is what the eye catches. */
   panel?.remove();
   panel = null;
   /* one signal owns both listeners, so a panel opened twice cannot leave the
@@ -153,7 +151,6 @@ function paintPanel(): void {
       h('span', { class: 'remote-pop-status' },
         info?.running ? 'running · port ' + info.port : 'off')),
   );
-
   if (!info) {
     panel.append(h('div', { class: 'settings-hint' }, 'Loading…'));
     return;
@@ -161,10 +158,12 @@ function paintPanel(): void {
 
   const body = h('div', { class: 'settings-section' });
 
-  const seg = h('div', { class: 'seg' },
-    h('button', { onclick: () => void applyEnabled(false) }, 'Off'),
-    h('button', { onclick: () => void applyEnabled(true) }, 'On'));
-  syncSeg(seg, info.enabled ? 1 : 0);
+  /* the shared segmented control, so the sliding thumb is there — the fill
+     lives on the thumb, and a hand-built .seg would show no active state */
+  const seg = segControl([
+    { label: 'Off', onClick: () => void applyEnabled(false) },
+    { label: 'On', onClick: () => void applyEnabled(true) },
+  ], info.enabled ? 1 : 0).el;
   body.append(field('Remote control', seg));
 
   if (info.enabled) {

@@ -63,16 +63,49 @@ h1.pg{font-size:16px;font-weight:650;margin:0 0 6px}
 /* segmented toggle (list/board switch, remote on/off, Yes/No toggles).
    .seg-opt is the span variant, used where the control sits inside a
    real <button> and nested buttons are invalid HTML. */
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--r-md);padding:2px;gap:2px;background:var(--surface);flex:0 0 auto}
+/* ---------------- segmented control ----------------
+   The active half is a separate "thumb" that slides between the two
+   sides. Moving a highlight between two fixed sides in one frame reads
+   as a jump; a thumb that slides reads as the control being thrown —
+   the same trick a physical switch uses. The thumb is positioned by
+   CSS (left: 0 / left: 50% of the inner track), so the two options
+   must stay the same width for the slide to land exactly.
+   The .on class still carries the accent colour and weight on the
+   label itself; only the fill moved to the thumb. */
+.seg{display:inline-flex;position:relative;border:1px solid var(--line);border-radius:var(--r-md);padding:2px;gap:2px;background:var(--surface);flex:0 0 auto}
+.seg .seg-thumb{
+  /* the thumb's geometry is measured and written by seg.ts (the two
+     sides are rarely the same width), so it is positioned from the host's
+     padding box and the SLIDE is done with the transform.
+
+     Only the transform transitions: the geometry is written directly,
+     because a transition on `left` would animate the position and the
+     transform at the same time, and the two would fight — the thumb
+     would arrive in the wrong place. */
+  position:absolute;top:2px;left:2px;
+  border-radius:var(--r-sm);
+  background:var(--accent-tint);
+  pointer-events:none;
+  transform:translate(0,0);
+  transition:transform var(--motion-base) var(--ease-spring);
+}
 .seg button,
 .seg .seg-opt{
+  position:relative;z-index:1;
   height:24px;padding:0 10px;border-radius:var(--r-sm);cursor:pointer;
   display:inline-flex;align-items:center;gap:6px;
   color:var(--ink-2);font-size:12px;
-  transition:background .1s,color .1s;
+  transition:background .1s,color var(--motion-fast) var(--ease-out);
 }
 .seg button:hover,.seg .seg-opt:hover{color:var(--ink)}
-.seg button.on,.seg .seg-opt.on{background:var(--accent-tint);color:var(--accent-ink);font-weight:550}
+.seg button.on,.seg .seg-opt.on{color:var(--accent-ink);font-weight:550}
+
+/* Fallback for a segmented control built without a thumb: the label
+   carries the fill itself. Without this, a hand-built .seg would show no
+   active state at all — the fill belongs to the thumb, and the thumb is
+   what slides. Only applies when there is no thumb in the control. */
+.seg:not(:has(.seg-thumb)) button.on,
+.seg:not(:has(.seg-thumb)) .seg-opt.on{background:var(--accent-tint)}
 
 /* ---------------- rows (the one row component) ---------------- */
 
@@ -580,11 +613,11 @@ body.terminal-pane-dragging,body.terminal-pane-dragging *{cursor:grabbing!import
 .pane[data-drop-side="right"]::after{left:50%}
 .pane[data-drop-side="top"]::after{bottom:50%}
 .pane[data-drop-side="bottom"]::after{top:50%}
-/* The divider glows when it is grabbed, so the drag has a visible handle
-   instead of a 3px line the pointer may not be on. The glow is drawn
-   with box-shadow rather than a wider element: the divider sits between
-   two panes, so changing its width would move the split the user is
-   dragging. */
+/* The divider thickens when it is grabbed, so the drag has a visible
+   handle instead of a 3px line the pointer may not be on. The glow is
+   drawn with box-shadow rather than a wider element: the divider sits
+   between two panes, so changing its width would move the split the
+   user is dragging. */
 .pane-divider{
   flex:0 0 3px;cursor:col-resize;
   background:transparent;
@@ -600,7 +633,10 @@ body.resizing-stacked{cursor:row-resize;user-select:none}
 /* Blend the neutral focus edge into the regular border for a softer cue. */
 .pane.focused .terminal-host{border-color:color-mix(in srgb,var(--ink-2) 35%,var(--line))}
 /* Inactive panes recede gently without desaturating ANSI status colors.
-   Split view only — a lone pane is always active. */
+   Split view only — a lone pane is always active. The opacity change is
+   eased (see the transition on .mux-body.split .terminal-host): a hard
+   swap between .85 and 1 reads as a flicker when focus moves between
+   panes. */
 .mux-body.split .pane:not(.focused) .terminal-host{opacity:.85}
 @media (prefers-contrast:more),(forced-colors:active){
   .pane.focused .terminal-host{border-color:var(--ink-2)}
@@ -682,16 +718,25 @@ body.tabstrip-hidden .titlebar #tabstrip{display:none}
   background:var(--tint);
   color:var(--ink);
 }
+/* The floating surfaces keep the neutral fill, so the thumb carries it —
+   the label only carries the ink colour. */
 :root :is(.dialog,.remote-pop) .seg :is(button,.seg-opt):is(:hover,.on){
-  background:var(--tint);
+  background:transparent;
   color:var(--ink);
 }
+:root :is(.dialog,.remote-pop) .seg .seg-thumb{background:var(--tint)}
+/* the no-thumb fallback follows the same fill as the thumb */
+:root :is(.dialog,.remote-pop) .seg:not(:has(.seg-thumb)) :is(button,.seg-opt).on{background:var(--tint)}
 /* Default dark selections are distinct from hover, including floating UI. */
 :root.dark:not([class*="palette-"]) :is(.dialog,.ctx-menu,.remote-pop,.ws-flyout)
-  :is(.nav-item,.search-palette-item,.ctx-item):not(.disabled):not(:disabled).active,
-:root.dark:not([class*="palette-"]) :is(.dialog,.remote-pop) .seg :is(button,.seg-opt).on{
+  :is(.nav-item,.search-palette-item,.ctx-item):not(.disabled):not(:disabled).active{
   background:var(--selection-bg);
 }
+:root.dark:not([class*="palette-"]) :is(.dialog,.remote-pop) .seg :is(button,.seg-opt).on{
+  color:var(--ink);
+}
+:root.dark:not([class*="palette-"]) :is(.dialog,.remote-pop) .seg .seg-thumb{background:var(--selection-bg)}
+:root.dark:not([class*="palette-"]) :is(.dialog,.remote-pop) .seg:not(:has(.seg-thumb)) :is(button,.seg-opt).on{background:var(--selection-bg)}
 :root .dialog :is(.palette-select,.key-chip,.select-input):hover{background-color:var(--tint)}
 :root .dialog .search-palette-item.active .item-sub{color:var(--ink-3);opacity:1}
 /* Native option popups cannot be backdrop-filtered; keep their text readable. */

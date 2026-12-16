@@ -7,12 +7,13 @@ import { currentModal, field, openModal } from '../components/modal';
 import { selectEl } from '../components/select';
 import { openContextMenu, closeContextMenu, contextMenuAnchoredTo } from '../components/menu';
 import { toggleSeg } from '../components/toggle';
-import { applyMotionPref, motionEnabled, swapContent } from '../motion';
+import { segControl } from '../components/seg';
 import { appearanceEffectsControls } from '../components/appearance-effects';
 import { applyAppearanceEffects } from '../appearance-effects';
 import { ic, IC } from '../icons';
 import { db } from '../store';
 import { setThemeMode, setPalette, applyPalette, setTerminalFont, setTerminalFontSize, applyBackgrounds, applyTabStripPref, backgroundImageUrl } from '../main';
+import { applyMotionPref, motionEnabled, replay, swapContent } from '../motion';
 import { accelFor, formatAccel, applyKeyPreset, setShortcuts, KEY_PRESETS, RESERVED_ACCELS, type ActionId, type KeyPresetId, type ReservedAccel } from '../keyboard';
 import { PALETTES, CUSTOM_KEYS, DEFAULT_CUSTOM_PALETTE, type CustomPalette, type PaletteName, type AgentHooksStatus, type Prefs, type Backgrounds, type BackgroundSpec, type BackgroundFit } from '../../shared/types';
 import { isColor, toHex } from '../../shared/color';
@@ -95,11 +96,6 @@ function paletteSwatch(p: PaletteName): string[] {
   return [c.bg, c.accent, c.ink];
 }
 
-function syncSeg(seg: HTMLElement, onIndex: number): void {
-  Array.from(seg.children as HTMLCollectionOf<HTMLElement>).forEach((el, i) =>
-    el.classList.toggle('on', i === onIndex));
-}
-
 /* ---------------- Appearance ---------------- */
 
 function themeIndex(): number {
@@ -108,13 +104,20 @@ function themeIndex(): number {
   return 2; /* 'system' or undefined */
 }
 
-function buildModeSeg(paint: () => void): HTMLElement {
-  const seg = h('div', { class: 'seg' },
-    h('button', { onclick: () => { setThemeMode('light'); paint(); } }, 'Light'),
-    h('button', { onclick: () => { setThemeMode('dark'); paint(); } }, 'Dark'),
-    h('button', { onclick: () => { setThemeMode('system'); paint(); } }, 'System'));
-  syncSeg(seg, themeIndex());
-  return seg;
+function buildModeSeg(): HTMLElement {
+  /* the Theme switch goes through the shared segmented control so the
+     sliding thumb is there — a hand-built .seg has no thumb, and the fill
+     lives on the thumb.
+
+     setThemeMode() applies the theme itself, so the section does NOT
+     repaint: a repaint would replace the control, and the thumb would
+     jump to its new place instead of sliding there. */
+  const control = segControl([
+    { label: 'Light', onClick: () => setThemeMode('light') },
+    { label: 'Dark', onClick: () => setThemeMode('dark') },
+    { label: 'System', onClick: () => setThemeMode('system') },
+  ], themeIndex());
+  return control.el;
 }
 
 /* three colored dots, shared by the dropdown trigger and the menu rows */
@@ -393,8 +396,7 @@ function buildBackgroundBlock(_paint: () => void): HTMLElement {
   /* the cards redraw only themselves: a full section repaint would rebuild this
      block and drop the Area selection mid-flow (pick image → repaint → Sidebar) */
   const draw = (): void => {
-    body.innerHTML = '';
-    body.append(buildBackgroundEditor(bgZone, draw));
+    swapContent(body, buildBackgroundEditor(bgZone, draw));
   };
   zoneSel.addEventListener('change', () => { bgZone = zoneSel.value as keyof Backgrounds; draw(); });
   draw();
@@ -407,7 +409,7 @@ function buildBackgroundBlock(_paint: () => void): HTMLElement {
 
 function buildAppearanceSection(paint: () => void): HTMLElement {
   return h('div', { class: 'settings-section' },
-    field('Theme', buildModeSeg(paint)),
+    field('Theme', buildModeSeg()),
     field('Palette', buildPaletteSelect(paint)),
     appearanceEffectsControls(db.prefs.appearanceEffects,
       next => setPref('appearanceEffects', next, () => applyAppearanceEffects(next))),
@@ -927,6 +929,9 @@ export function openSettingsModal(): void {
       menuItems.push({ btn, id: s.id });
       menuHost.append(btn);
     }
+    /* the menu items arrive one after another: the list reads as one object
+       appearing rather than N rows popping in one by one */
+    menuHost.classList.add('motion-stagger');
   }
 
   function paint(): void {

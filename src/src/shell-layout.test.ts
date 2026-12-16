@@ -9,6 +9,7 @@ import { selectEl } from './components/select';
 const shellHtml = readFileSync('src/index.html', 'utf8');
 const themeCss = readFileSync('src/theme.css', 'utf8');
 const baseCss = readFileSync('src/styles/00-base.css', 'utf8');
+const motionCss = readFileSync('src/styles/05-motion.css', 'utf8');
 const frameCss = readFileSync('src/styles/10-frame.css', 'utf8');
 const componentCss = readFileSync('src/styles/20-components.css', 'utf8');
 const settingsCss = readFileSync('src/styles/30-settings.css', 'utf8');
@@ -26,6 +27,7 @@ function mountShell(compact: boolean = false): void {
   document.head.append(
     h('style', { 'data-shell-test': true }, themeCss),
     h('style', { 'data-shell-test': true }, baseCss),
+    h('style', { 'data-shell-test': true }, motionCss),
     h('style', { 'data-shell-test': true }, frameCss),
     h('style', { 'data-shell-test': true }, componentCss),
     h('style', { 'data-shell-test': true }, settingsCss),
@@ -390,11 +392,16 @@ describe('sidebar shell layout', () => {
     const selected = h('button', { class: 'on' }, 'Dark');
     const primary = h('button', { class: 'btn primary' }, 'Confirm');
     const sub = h('span', { class: 'item-sub' }, 'main');
+    const seg = h('div', { class: 'seg' }, h('span', { class: 'seg-thumb' }), selected);
     const modal = openModal({ body: [
-      h('div', { class: 'seg' }, selected),
+      seg,
       h('button', { class: 'search-palette-item active' }, sub), primary,
     ] });
-    expect(getComputedStyle(selected).backgroundColor).toBe(tint);
+    /* The segmented control's fill moved to the sliding thumb — the label
+       only carries the ink colour. The fill itself is unchanged. */
+    const thumb = seg.querySelector('.seg-thumb') as HTMLElement;
+    expect(getComputedStyle(thumb).backgroundColor).toBe(tint);
+    expect(getComputedStyle(selected).color).toBe(getComputedStyle(seg).color);
     expect(getComputedStyle(primary).backgroundColor).not.toBe(tint);
     expect(getComputedStyle(sub).opacity).toBe('1');
     expect(getComputedStyle(sub).color).not.toBe(getComputedStyle(primary).backgroundColor);

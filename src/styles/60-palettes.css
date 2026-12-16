@@ -216,6 +216,7 @@
 :root.palette-pixelated .git-pill,
 :root.palette-pixelated .seg,
 :root.palette-pixelated .seg button,
+:root.palette-pixelated .seg .seg-thumb,
 :root.palette-pixelated .update-progress-track,
 :root.palette-pixelated .update-progress-fill,
 :root.palette-pixelated .update-badge{border-radius:0}

@@ -14,7 +14,7 @@ import {
   clearTerminalSelections,
 } from './terminal';
 import { openModal, field } from '../components/modal';
-import { exitThenRemove } from '../motion';
+import { enterSwap } from '../motion';
 import { closeContextMenu, contextMenuAnchoredTo, openContextMenu, type MenuEntry } from '../components/menu';
 import { openSearchModal } from './search';
 import { remoteDockButton } from './remote';
@@ -799,6 +799,7 @@ function workspaceFolder(ws: { id: string; name: string; path: string }, open: b
     markup('span', { class: 'folder-icon' }, IC.folder),
     h('span', { class: 'folder-name' }, ws.name),
     workspaceMenuSpan(ws));
+
   row.addEventListener('pointerdown', e => {
     pressOnMenu = e.target instanceof Element && e.target.closest('.ws-menu') != null;
     startFolderPointerDrag(e, row, ws.id);
@@ -1077,11 +1078,9 @@ function workspaceStatus(wsId: string): string | null {
 
 export function closeRailFlyout(): void {
   if (railCloseTimer != null) { clearTimeout(railCloseTimer); railCloseTimer = null; }
-  /* the flyout fades out rather than disappearing; it is removed when the
-     animation ends (a timer is the fallback for a suppressed animation) */
-  const flyout = railFlyout;
-  railFlyout = null;
-  if (flyout) exitThenRemove(flyout, 'motion-exit-pop', 'motion-pop-out', 200);
+  /* The flyout leaves at once: it is dismissed because the pointer left it
+     or another surface took over. The motion lives on the entrance. */
+  railFlyout?.remove();
   railFlyout = null;
   railFlyoutWs = null;
   railFlyoutAnchor = null;

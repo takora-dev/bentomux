@@ -13,6 +13,32 @@ describe('toggleSeg()', () => {
     expect(off.classList.contains('on')).toBe(false);
   });
 
+  it('moves the sliding thumb to the side that is on', () => {
+    const el = toggleSeg(false, () => {});
+    /* the thumb is a separate element that slides between the sides: the
+       fill moving is what makes the control read as a switch */
+    const thumb = el.querySelector('.seg-thumb') as HTMLElement;
+    expect(thumb).not.toBeNull();
+    /* the position is measured against the active side — the two sides are
+       rarely the same width ("Off" vs "On"), so the thumb is placed, not
+       assumed to be half the track. (happy-dom reports no layout, so the
+       measurement is a no-op there; the slide itself is verified in the
+       browser by scripts/verify-motion.mjs.) */
+    const onBtn = el.querySelectorAll('.seg-opt')[1] as HTMLElement;
+    onBtn.click();
+    expect(onBtn.classList.contains('on')).toBe(true);
+  });
+
+  it('keeps the thumb behind the labels', () => {
+    const el = toggleSeg(true, () => {});
+    const thumb = el.querySelector('.seg-thumb') as HTMLElement;
+    const onBtn = el.querySelectorAll('.seg-opt')[1] as HTMLElement;
+    /* the thumb is the first child so it paints under the labels */
+    expect(el.firstElementChild).toBe(thumb);
+    expect(onBtn.style.zIndex).toBe('');
+    expect(thumb.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('reports a change exactly once when the other side is clicked', () => {
     const onChange = vi.fn();
     const el = toggleSeg(false, onChange);

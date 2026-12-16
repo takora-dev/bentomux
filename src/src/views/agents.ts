@@ -15,13 +15,14 @@ import { chipEl } from '../components/chip';
 import { field } from '../components/modal';
 import { selectEl } from '../components/select';
 import { toggleSeg } from '../components/toggle';
+import { segControl } from '../components/seg';
 import type {
   AgentConfigView, AgentInfo, ModelField, ModelSettingsPatch,
   ResourceItem, ResourceKind, ResourceSavePayload,
 } from '../../shared/types';
 import { db } from '../store';
-import { swapContent, enterSwap } from '../motion';
 import { go } from '../router';
+import { swapContent, enterSwap } from '../motion';
 import api from '../../preload/bentomux';
 
 type SubTab = 'model' | 'memory' | 'skills' | 'mcp';
@@ -305,10 +306,13 @@ function buildResourceTab(agentId: string, kind: ResourceKind, viewMode: 'cards'
   const grid = h('div', { class: currentView === 'cards' ? 'resource-grid' : 'resource-list' },
     h('div', { class: 'empty-note' }, 'Loading…'));
   const searchInput = buildSearchInput(meta);
-  const seg = h('div', { class: 'seg' },
-    h('button', { title: 'List view', onclick: () => setMode('list') }, markup('span', null, IC.lines), 'List'),
-    h('button', { title: 'Card view', onclick: () => setMode('cards') }, markup('span', null, IC.board), 'Cards'));
-  syncSeg(seg, currentView);
+  /* the shared segmented control, so the sliding thumb is there — the fill
+     lives on the thumb, and a hand-built .seg would show no active state */
+  const viewSeg = segControl([
+    { label: 'List', icon: markup('span', null, IC.lines), onClick: () => setMode('list') },
+    { label: 'Cards', icon: markup('span', null, IC.board), onClick: () => setMode('cards') },
+  ], currentView === 'cards' ? 1 : 0);
+  const seg = viewSeg.el;
   const toolbar = h('div', { class: 'res-toolbar' },
     searchInput,
     seg,
@@ -473,7 +477,7 @@ function buildResourceTab(agentId: string, kind: ResourceKind, viewMode: 'cards'
   function setMode(m: 'cards' | 'list'): void {
     if (currentView === m) return;
     currentView = m;
-    syncSeg(seg, m);
+    viewSeg.select(m === 'cards' ? 1 : 0);
     /* the whole list is replaced when the view mode flips, so it arrives
        with motion — the same shape of change as switching a Settings
        section */
@@ -497,12 +501,6 @@ function buildSearchInput(meta: { title: string }): HTMLInputElement {
     class: 'search-page-input', type: 'search',
     placeholder: 'Search ' + meta.title.toLowerCase() + '…',
   }) as HTMLInputElement;
-}
-
-function syncSeg(seg: HTMLElement, viewMode: 'list' | 'cards'): void {
-  const [listBtn, cardBtn] = seg.children as HTMLCollectionOf<HTMLElement>;
-  listBtn.classList.toggle('on', viewMode === 'list');
-  cardBtn.classList.toggle('on', viewMode === 'cards');
 }
 
 function buildSubTabBar(agentId: string, current: SubTab, enabled: Record<SubTab, boolean>): HTMLElement {
@@ -542,13 +540,14 @@ export function agentDetailPage(agentId: string, initialTab: SubTab): HTMLElemen
       skills: nextView.capabilities.skills,
       mcp: nextView.capabilities.mcp,
     };
+    const bar = buildSubTabBar(agentId, tab, enabled);
     const tabBody = tab === 'model'
       ? buildModelTab(agentId, nextView, (v) => paintTab(v, tab))
       : buildResourceTab(agentId, tab, 'cards');
     /* The bar is the control: it is replaced without motion, so the user
        always sees where they are, and only the body — the thing that
        changed — arrives with motion. */
-    body.replaceChildren(buildSubTabBar(agentId, tab, enabled), tabBody);
+    body.replaceChildren(bar, tabBody);
     enterSwap(tabBody);
   }
 
