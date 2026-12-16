@@ -22,6 +22,7 @@ import {
   parkTerminalPage,
 } from './views/terminal';
 import { initKeyboard } from './keyboard';
+import { applyMotionPref } from './motion';
 import { refreshChangesPill, startPillHeartbeat } from './views/gitPanel';
 import { initAgentEvents } from './views/agent-events';
 import { ensureNotifyPermission } from './notify-permission';
@@ -200,6 +201,7 @@ function applyShellPrefs(): void {
   document.title = 'Bentomux';
   document.body.classList.toggle('pane-hidden', db.prefs.paneHidden === true);
   applyTabStripPref();
+  applyMotionPref(db.prefs.motion);
   document.body.classList.toggle('git-panel-open', ui.gitPanelOpen);
   document.documentElement.classList.toggle('dark', resolveTheme() === 'dark');
   /* the glyph is painted from the class above, so it has to be repainted

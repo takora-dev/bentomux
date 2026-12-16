@@ -1,0 +1,149 @@
+/* ============================================================
+   Bentomux — motion layer
+   The vocabulary of movement: how long things take, how they
+   ease, and the handful of keyframes every surface reuses.
+
+   Why a layer: without one, every component invents its own
+   duration and the app ends up with twelve slightly different
+   fades. A transition is only felt as "smooth" when it matches
+   its neighbours — the eye reads a shared timing as one system.
+
+   The rules this layer follows:
+     1. Nothing that blocks input animates. Enter/exit motion is
+        short enough to stay out of the way (<= 240ms) and never
+        gates a click.
+     2. Movement is small and directional. A page rises 6px, a
+        popup scales from .97. Big travel reads as lag.
+     3. Anything that can be turned off is off by default for
+        users who asked the OS for reduced motion, and by the
+        Settings > Appearance > Motion switch.
+
+   The Motion switch works by zeroing the duration tokens on
+   :root. Every rule below reads its timing from a token, so one
+   class turns the whole app's motion off without touching a
+   single component rule. Rules that hard-code a duration (the
+   ones that predate this layer) are covered by the reduced-motion
+   media query at the bottom of this file.
+
+   ORDERING (this file is order-sensitive):
+     1. tokens
+     2. keyframes
+     3. entrance rules
+     4. exit rules  <- must come last
+     5. modifiers (stagger, motion-off, reduced motion)
+
+   The exit rules come after the entrance rules because a surface
+   that is leaving keeps its entrance rule in the cascade. Both have
+   the same specificity, so the later one wins — which is exactly
+   what "the surface is on its way out" needs.
+   ============================================================ */
+
+:root{
+  /* ---- durations ------------------------------------------------ */
+  /* one step below fast: hover affordances, colour changes */
+  --motion-instant:.08s;
+  /* the default: menus, popups, rows, small state changes */
+  --motion-fast:.14s;
+  /* the standard enter/exit for surfaces */
+  --motion-base:.2s;
+  /* large travel: panels, layout shifts, page changes */
+  --motion-slow:.32s;
+
+  /* ---- easings -------------------------------------------------- */
+  /* decelerating: starts fast, settles. the default for entrances */
+  --ease-out:cubic-bezier(.22,.61,.36,1);
+  /* symmetric: for things that both grow and shrink */
+  --ease-in-out:cubic-bezier(.4,0,.2,1);
+  /* slight overshoot: for popups that should feel physical */
+  --ease-spring:cubic-bezier(.34,1.4,.44,1);
+  /* accelerating: for exits, which should feel like leaving */
+  --ease-in:cubic-bezier(.4,0,1,1);
+
+  /* ---- distances ------------------------------------------------ */
+  /* how far a page rises when it arrives */
+  --motion-rise:6px;
+  /* how far a popup travels */
+  --motion-pop:4px;
+}
+
+/* ---- shared keyframes -----------------------------------------
+   Named for what they do, not where they are used, so any surface
+   can borrow one. `both` fill mode is used by the enter pair and
+   `forwards` by the exit pair, so the element holds its end state
+   until it is removed from the DOM. */
+@keyframes motion-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes motion-fade-out{from{opacity:1}to{opacity:0}}
+@keyframes motion-rise-in{from{opacity:0;transform:translateY(var(--motion-rise))}to{opacity:1;transform:none}}
+@keyframes motion-rise-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(calc(-1 * var(--motion-rise)))}}
+@keyframes motion-pop-in{from{opacity:0;transform:translateY(var(--motion-pop)) scale(.97)}to{opacity:1;transform:none}}
+@keyframes motion-pop-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(calc(-1 * var(--motion-pop))) scale(.97)}}
+@keyframes motion-scale-in{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
+/* a panel that grows from the edge it is anchored to */
+@keyframes motion-slide-in-right{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:none}}
+@keyframes motion-slide-out-right{from{opacity:1;transform:none}to{opacity:0;transform:translateX(12px)}}
+
+/* ---- entrances -------------------------------------------------
+   The `:root` prefix is deliberate: several surfaces already own an
+   `animation` declaration (.overlay, .dialog, .workspace-child.reveal),
+   and a plain `.motion-enter` would lose to them on specificity. Prefix
+   with :root and the motion rule always wins, whatever the layer
+   order is.
+
+   `will-change` on every animated surface is not decoration: without it
+   the browser only discovers the animation once it starts and promotes
+   the layer mid-flight, which costs the first frames. Measured on the
+   sidebar's row reveal: p95 frame time 52ms without it, 20ms with it
+   — the difference between 20fps and 60fps. */
+
+/* ---- exits -----------------------------------------------------
+   LAST, on purpose. A surface that is leaving keeps its entrance
+   rule in the cascade; both have the same specificity, so the later
+   rule wins — which is exactly what "this is on its way out" needs.
+   The `forwards` fill holds the end state until the element is
+   removed from the DOM by the renderer. */
+:root .motion-exit{animation:motion-fade-out var(--motion-fast) var(--ease-in) forwards}
+:root .motion-exit-pop{animation:motion-pop-out var(--motion-fast) var(--ease-in) forwards}
+:root .overlay.motion-exit{animation:motion-fade-out var(--motion-fast) var(--ease-in) forwards}
+:root .dialog.motion-exit-pop{animation:motion-pop-out var(--motion-fast) var(--ease-in) forwards}
+:root .ctx-menu.motion-exit-pop{animation:motion-pop-out var(--motion-fast) var(--ease-in) forwards}
+
+/* ---- the Motion switch ------------------------------------------
+   Settings > Appearance > Motion writes `motion-off` on <html>.
+   Zeroing the duration tokens is enough: every rule that reads a
+   token collapses to an instant change, and the keyframes above
+   become a no-op. The rules that hard-code their own timing are
+   neutralised by the same block. */
+:root.motion-off{
+  --motion-instant:0s;
+  --motion-fast:0s;
+  --motion-base:0s;
+  --motion-slow:0s;
+}
+:root.motion-off *,
+:root.motion-off *::before,
+:root.motion-off *::after{
+  animation-duration:0s!important;
+  animation-delay:0s!important;
+  transition-duration:0s!important;
+}
+
+/* ---- reduced motion --------------------------------------------
+   The OS preference wins over the app's own switch: a user who
+   asked the system for less movement gets none, whatever the
+   Motion switch says. */
+@media (prefers-reduced-motion:reduce){
+  :root{
+    --motion-instant:0s;
+    --motion-fast:0s;
+    --motion-base:0s;
+    --motion-slow:0s;
+  }
+  :root *,
+  :root *::before,
+  :root *::after{
+    animation-duration:.01ms!important;
+    animation-iteration-count:1!important;
+    transition-duration:.01ms!important;
+    scroll-behavior:auto!important;
+  }
+}

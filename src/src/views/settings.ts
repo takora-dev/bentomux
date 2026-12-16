@@ -7,6 +7,7 @@ import { currentModal, field, openModal } from '../components/modal';
 import { selectEl } from '../components/select';
 import { openContextMenu, closeContextMenu, contextMenuAnchoredTo } from '../components/menu';
 import { toggleSeg } from '../components/toggle';
+import { applyMotionPref, motionEnabled } from '../motion';
 import { appearanceEffectsControls } from '../components/appearance-effects';
 import { applyAppearanceEffects } from '../appearance-effects';
 import { ic, IC } from '../icons';
@@ -418,6 +419,9 @@ function buildAppearanceSection(paint: () => void): HTMLElement {
     field('Tab bar', toggleSeg(db.prefs.hideTabStrip !== true,
       on => setPref('hideTabStrip', !on, applyTabStripPref), { labels: ['Hidden', 'Shown'] })),
     hint('The tab strip in the title bar. With it hidden, terminals are still listed per workspace in the pane on the left.'),
+    field('Motion', toggleSeg(motionEnabled(db.prefs.motion),
+      on => setPref('motion', on, () => applyMotionPref(db.prefs.motion)), { labels: ['Off', 'On'] })),
+    hint('Animations for page changes, menus and panes. Turning motion off keeps every change instant. Your system’s reduced-motion setting always wins over this one.'),
     buildBackgroundBlock(paint));
 }
 

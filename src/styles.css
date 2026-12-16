@@ -12,6 +12,7 @@
    the class.
 
      00-base.css         tokens, palettes, fonts, ANSI colors
+     05-motion.css       motion vocabulary: durations, easings, keyframes
      10-frame.css        window frame, sidebar nav, compact rail
      20-components.css   the shared vocabulary: pages, rows, buttons, modal,
                          chips, empty state, search palette, context menu,
@@ -27,6 +28,7 @@
    ============================================================ */
 
 @import './styles/00-base.css';
+@import './styles/05-motion.css';
 @import './styles/10-frame.css';
 @import './styles/20-components.css';
 @import './styles/30-settings.css';

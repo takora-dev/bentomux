@@ -134,6 +134,10 @@ export interface Prefs {
   showTabGroupNames?: boolean;
   /* hide the whole titlebar tab strip; absent = shown */
   hideTabStrip?: boolean;
+  /* animate interface transitions; absent = on. Off wins over the OS
+     reduced-motion preference only in the sense that it also turns the
+     app's own motion off — the OS preference always suppresses motion. */
+  motion?: boolean;
   /* terminal split divider positions: split-node key → '%' of the axis */
   paneRatios?: Record<string, number>;
   expanded?: Record<string, boolean>;

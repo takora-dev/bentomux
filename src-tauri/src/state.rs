@@ -205,6 +205,9 @@ pub struct Prefs {
     /* hide the whole titlebar tab strip; absent = shown. Terminals stay
     reachable through the workspace pane's per-pane list. */
     pub hide_tab_strip: Option<bool>,
+    /* animate interface transitions; absent = on. The OS reduced-motion
+    preference always wins over this one. */
+    pub motion: Option<bool>,
     /* main window size/position; absent = the tauri.conf.json default */
     pub window: Option<WindowBounds>,
     /* terminal split divider positions: split-node key → '%' of the axis.
@@ -253,6 +256,7 @@ impl Default for Prefs {
             sidebar_width: Some(248.0),
             show_tab_group_names: None,
             hide_tab_strip: None,
+            motion: None,
             window: None,
             pane_ratios: None,
             expanded: Some(HashMap::new()),

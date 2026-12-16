@@ -307,6 +307,9 @@ fn merge_prefs(cur: &mut Prefs, p: &serde_json::Value) {
     if let Some(v) = obj.get("hideTabStrip").and_then(|v| v.as_bool()) {
         cur.hide_tab_strip = Some(v);
     }
+    if let Some(v) = obj.get("motion").and_then(|v| v.as_bool()) {
+        cur.motion = Some(v);
+    }
     /* per-axis terminal divider positions, keyed by split-node key; written
     by the renderer when a divider is dragged */
     if let Some(v) = obj.get("paneRatios") {
@@ -1823,6 +1826,24 @@ mod tests {
         assert!(!prefs.appearance_effects.as_ref().unwrap().enabled);
         merge_prefs(&mut prefs, &serde_json::json!({"appearanceEffects": null}));
         assert!(prefs.appearance_effects.is_none());
+    }
+
+    #[test]
+    fn the_motion_preference_round_trips_and_defaults_to_on() {
+        let mut prefs = Prefs::default();
+        /* absent means motion is on — an existing bentomux.json must not
+        read as "motion off" just because it predates the preference */
+        assert!(prefs.motion.is_none());
+        merge_prefs(&mut prefs, &serde_json::json!({"motion": false}));
+        assert_eq!(prefs.motion, Some(false));
+        merge_prefs(&mut prefs, &serde_json::json!({"motion": true}));
+        assert_eq!(prefs.motion, Some(true));
+        /* an unrelated patch must not clear it */
+        merge_prefs(&mut prefs, &serde_json::json!({"fontSize": 14}));
+        assert_eq!(prefs.motion, Some(true));
+        /* a non-boolean value is ignored rather than stored */
+        merge_prefs(&mut prefs, &serde_json::json!({"motion": "off"}));
+        assert_eq!(prefs.motion, Some(true));
     }
 
     #[test]
