@@ -6,7 +6,7 @@ import { leafNode, leafIds, firstLeafId, splitLeaf, removeLeaf, setSplitDir, new
 import { ui, type Route, type TabEntry } from '../state';
 import { db, branches, activity, activeProfile } from '../store';
 import { render, repaintContent, renderSidebar } from '../render';
-import { disposeTerminal, mostRecentPane, resetPaneRatio } from './terminal';
+import { disposeTerminal, mostRecentPane, resetPaneRatio, paneElement } from './terminal';
 import { openContextMenu } from '../components/menu';
 import { openModal } from '../components/modal';
 import { playExit } from '../motion';
@@ -442,11 +442,19 @@ export async function closeTerminalPane(paneId: string): Promise<void> {
   const entry = entryForPane(paneId);
   if (!entry || entry.route.view !== 'terminal') return;
   const before = entry.tree ?? leafNode(entry.route.tabId);
+  /* the pane shrinks out of the layout before the tree is rebuilt, so closing
+     a split reads as the pane leaving rather than the wall jumping. The
+     animation is skipped entirely when motion is off — the rebuild then
+     happens at once, exactly as before. */
+  const paneEl = paneElement(paneId);
+  if (paneEl) await playExit(paneEl, 'pane-exit', 'pane-exit');
   disposeTerminal(paneId);
   delete activity[paneId];
   lastCreatedWs.delete(paneId);
   await api.closePane(paneId);
-  const tree = removeLeaf(before, paneId);
+  /* the tree is read again here, not from the snapshot above: a split that
+     landed while the pane was animating out must not be thrown away. */
+  const tree = removeLeaf(entry.tree ?? before, paneId);
   if (!tree) {
     await closeTab(entry.id);
     return;

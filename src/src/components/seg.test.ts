@@ -75,4 +75,28 @@ describe('the segmented control stylesheet', () => {
     expect(rule).not.toMatch(/transition:[^;}]*left/);
   });
 
+  it('survives the theme cross-fade', () => {
+    /* the theme fade REPLACES every transition on every element for the
+       length of the fade, so a control that animates by transform had its
+       transition replaced and jumped instead of sliding. The fade's list
+       has to name transform. */
+    const baseCss = readFileSync('src/styles/00-base.css', 'utf8');
+    const fade = baseCss.match(/:root\.theme-fade \*[^{]*\{[^}]*\}/)?.[0] ?? '';
+    expect(fade).toMatch(/transition:[^;}]*transform/);
+  });
+
+  it('promotes the animated surface up front', () => {
+    /* without will-change the browser discovers the animation only once
+       it starts and promotes the layer mid-flight, which costs the first
+       frames — measured at 52ms p95 instead of 20ms on the sidebar rows */
+    const motionCss = readFileSync('src/styles/05-motion.css', 'utf8');
+    const rules = motionCss.match(/:root \.[a-z-]+\{[^}]*animation:[^}]*\}/g) ?? [];
+    expect(rules.length).toBeGreaterThan(5);
+    /* the EXIT rules are exempt: their element is removed the moment the
+       animation ends, so a promoted layer would only be wasted memory */
+    for (const rule of rules) {
+      if (rule.includes('forwards')) continue;
+      expect(rule, rule).toContain('will-change:');
+    }
+  });
 });

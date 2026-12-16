@@ -778,7 +778,19 @@ async function commitWorkspaceReorder(
   renderSidebar();
 }
 
+/* The chevron's angle per workspace, kept across the sidebar rebuild.
+   The nav is rebuilt from scratch on every paint, so a chevron that was
+   open would otherwise be recreated already-rotated — the rotation would
+   never play, and the row would just jump. Keeping the previous angle
+   lets the new chevron start where the old one was and rotate from there. */
+const chevronAngles = new Map<string, number>();
+
 function workspaceFolder(ws: { id: string; name: string; path: string }, open: boolean): HTMLElement {
+  /* the angle this chevron is coming FROM: the state before this rebuild */
+  const fromAngle = chevronAngles.get(ws.id);
+  const toAngle = open ? 90 : 0;
+  chevronAngles.set(ws.id, toAngle);
+
   const row = h('button', {
     class: 'folder' + (open ? ' open' : ''),
     title: ws.path,
@@ -799,6 +811,21 @@ function workspaceFolder(ws: { id: string; name: string; path: string }, open: b
     markup('span', { class: 'folder-icon' }, IC.folder),
     h('span', { class: 'folder-name' }, ws.name),
     workspaceMenuSpan(ws));
+
+  /* The chevron starts at the angle it had before the rebuild and rotates
+     to the new one. A rebuild replaces the element, so without this the
+     rotation would never play. */
+  if (fromAngle !== undefined && fromAngle !== toAngle) {
+    const chev = row.querySelector('.ws-chevron') as HTMLElement;
+    chev.style.transform = 'rotate(' + fromAngle + 'deg)';
+    chev.style.transition = 'none';
+    /* a forced recalc, then the rotation is released on the next frame */
+    void chev.offsetWidth;
+    requestAnimationFrame(() => {
+      chev.style.transition = '';
+      chev.style.transform = '';
+    });
+  }
 
   row.addEventListener('pointerdown', e => {
     pressOnMenu = e.target instanceof Element && e.target.closest('.ws-menu') != null;
@@ -1295,7 +1322,12 @@ function renderWsRail(): void {
        is closed instead of left anchored to a stale button. */
     if (railSignature) closeRailFlyout();
     rail.innerHTML = '';
-    rail.append(...list.map(railItem));
+    const items = list.map(railItem);
+    rail.append(...items);
+    /* the rail only rebuilds when the workspace list itself changes, so the
+       new buttons can arrive with motion — the same way the sidebar's
+       workspace rows do */
+    for (const item of items) enterSwap(item);
     railSignature = signature;
   }
   patchRailItems(rail);

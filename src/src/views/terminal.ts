@@ -816,6 +816,11 @@ export function clearTerminalSelections(): void {
   document.getSelection()?.removeAllRanges();
 }
 
+/** The DOM element of a mounted pane, or null when the pane is not on screen. */
+export function paneElement(paneId: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>('.pane[data-pane="' + CSS.escape(paneId) + '"]');
+}
+
 export function disposeTerminal(tabId: string): void {
   const live = lives.get(tabId);
   if (!live) return;

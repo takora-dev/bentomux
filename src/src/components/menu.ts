@@ -96,9 +96,14 @@ export function contextMenuAnchoredTo(el: Element): boolean {
   return current != null && toggleAnchor === el;
 }
 
-/* the flyout lives inside the menu element (not inside the row) so the menu's
-   own dismiss check — `menu.contains(target)` — covers it, and so a click in
-   the flyout cannot bubble into the row's toggle handler. */
+/* The flyout lives on document.body, not inside the menu element.
+   A `position:fixed` child is placed against the viewport — UNLESS an
+   ancestor has a transform, in which case that ancestor becomes the
+   containing block. The menu animates in with a transform, so a flyout
+   nested inside it was positioned against the MENU instead of the
+   viewport, throwing it hundreds of pixels away from its row.
+   Living on document.body also keeps it out of the menu's own stacking
+   context, so it is never clipped. */
 function openSubmenu(menu: HTMLElement, owner: HTMLElement, entries: MenuEntry[]): void {
   if (submenuOwner === owner) {
     cancelSubmenuClose();
@@ -106,9 +111,12 @@ function openSubmenu(menu: HTMLElement, owner: HTMLElement, entries: MenuEntry[]
   }
   closeSubmenu();
   const fly = buildMenu(entries, true);
-  menu.append(fly);
-  const r = owner.getBoundingClientRect();
+  document.body.append(fly);
+  /* the flyout is measured before it is placed, so its size is known for
+     the edge check; it is invisible at this point (opacity 0 until the
+     entrance animation starts) */
   const fr = fly.getBoundingClientRect();
+  const r = owner.getBoundingClientRect();
   /* to the right of the row; flip to the left when the viewport edge is near */
   let left = r.right + 2;
   if (left + fr.width > window.innerWidth - 4) left = r.left - fr.width - 2;
@@ -230,6 +238,9 @@ export function openContextMenu(x: number, y: number, entries: MenuEntry[], togg
 
   dismissFn = (e: Event): void => {
     if (toggleAnchor && e.target instanceof Node && toggleAnchor.contains(e.target)) return;
+    /* the flyout lives on document.body, not inside the menu, so it needs
+       its own check — a click in the flyout must not dismiss the menu */
+    if (submenuEl?.contains(e.target as Node)) return;
     if (!menu.contains(e.target as Node)) closeContextMenu();
   };
   let typed = '';

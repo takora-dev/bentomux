@@ -295,8 +295,15 @@ body.pane-hidden .top-tools .top-tabs{margin-left:8px}.titlebar:not(.has-tabs) .
 :root.theme-fade *,
 :root.theme-fade *::before,
 :root.theme-fade *::after{
+  /* transform is in the list on purpose: a control that animates by
+     transform (the segmented control's sliding thumb) had its transition
+     REPLACED by this list, so it jumped instead of sliding for the length
+     of the theme fade. The list is a replacement, not an addition, so
+     anything a component transitions during the fade has to be named
+     here. */
   transition:background-color .3s ease,color .3s ease,border-color .3s ease,
-    outline-color .3s ease,box-shadow .3s ease,fill .3s ease,stroke .3s ease!important;
+    outline-color .3s ease,box-shadow .3s ease,fill .3s ease,stroke .3s ease,
+    transform .3s ease!important;
 }
 @media (prefers-reduced-motion:reduce){
   :root.theme-fade *,
