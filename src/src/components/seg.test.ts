@@ -92,11 +92,26 @@ describe('the segmented control stylesheet', () => {
     const motionCss = readFileSync('src/styles/05-motion.css', 'utf8');
     const rules = motionCss.match(/:root \.[a-z-]+\{[^}]*animation:[^}]*\}/g) ?? [];
     expect(rules.length).toBeGreaterThan(5);
-    /* the EXIT rules are exempt: their element is removed the moment the
-       animation ends, so a promoted layer would only be wasted memory */
+    /* The EXIT rules are exempt: their element is removed the moment the
+       animation ends, so a promoted layer would only be wasted memory.
+       The dialog is exempt too: it carries a backdrop-filter, and
+       promoting a filtered element costs more than the animation saves. */
     for (const rule of rules) {
       if (rule.includes('forwards')) continue;
+      if (rule.includes('.dialog')) continue;
+      /* a rule that disables the animation has nothing to promote */
+      if (rule.includes('animation:none')) continue;
       expect(rule, rule).toContain('will-change:');
     }
+  });
+
+  it('does not transform the dialog, which carries a backdrop-filter', () => {
+    /* transforming a filtered element makes the browser re-run the filter
+       on every frame (measured: p95 25.9ms with a transform, 21.5ms
+       with a fade) */
+    const motionCss = readFileSync('src/styles/05-motion.css', 'utf8');
+    const dialog = motionCss.match(/:root \.dialog\{[^}]*\}/)?.[0] ?? '';
+    expect(dialog).toContain('motion-fade-in');
+    expect(dialog).not.toContain('motion-pop-in');
   });
 });
