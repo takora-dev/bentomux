@@ -65,6 +65,9 @@ pub struct RemotePaneInfo {
     pub workspace: String,
     pub state: Option<crate::runtime::AgentRunState>,
     pub runtime: Option<String>,
+    /* no desktop tab claims this pane: the phone created it (or a tab was
+    closed while the shell kept running), so the phone may close it */
+    pub unclaimed: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -80,6 +83,11 @@ pub struct RemotePairing {
     pub tunnel_url: Option<String>,
     pub tunnel_qr: Option<String>,
     pub tunnel_error: Option<String>,
+    /* named-tunnel mode: the hostname the user configured and whether it is
+    in charge (false = trycloudflare quick tunnel). The dashboard token is a
+    secret and is deliberately never echoed back to the renderer. */
+    pub named: bool,
+    pub tunnel_host: Option<String>,
 }
 
 /* ---------------- outbound message to phone clients ---------------- */
@@ -92,6 +100,20 @@ enum RemoteMsg {
         pane_id: String,
         text: String,
         html: String,
+        /* scrollback lines above the screen, dumped by the desktop renderer
+        from its own xterm buffer (the daemon's vt100 cannot read them).
+        Empty when the renderer has not pushed a backlog for this pane. */
+        before: String,
+        /* the grid the pty actually ran when this frame was rendered; the
+        phone compares it with the grid it asserted to detect a hold change */
+        rows: u16,
+        cols: u16,
+        /* the pane is on the alternate screen (TUI/pager): the phone scrolls
+        it with arrow keys instead of moving its own view */
+        alt: bool,
+        /* the wheel encoding a mouse-reporting TUI expects ("" = none); it
+        outranks the alternate screen, like on the desktop */
+        mouse: String,
     },
     Gone {
         pane_id: String,
@@ -162,6 +184,8 @@ fn ensure_token(state: &AppStateManager) -> String {
             enabled: None,
             port: None,
             token: None,
+            tunnel_token: None,
+            tunnel_host: None,
         });
         r.token = Some(tok);
     });
@@ -175,34 +199,94 @@ fn random_token() -> String {
 
 /* ---------------- pane + status snapshots ---------------- */
 
-fn pane_list(app: &tauri::AppHandle) -> Vec<RemotePaneInfo> {
-    use crate::split_tree::{leaf_node, tree_has_leaf};
-    let state = app.state::<AppStateManager>().get_state();
-    let statuses = crate::runtime::latest_runtime_statuses();
+/* One entry per live terminal, in a layout-independent order: tabs in saved
+order first, each tab's panes in leaf order, then any live terminal no
+desktop tab claims (a session the phone itself created). The phone renders
+this as flat pills; nothing in it depends on how the desktop is laid out. */
+fn build_pane_list(
+    open_tabs: &[crate::state::TabRec],
+    live: &[crate::pty::TermInfo],
+    workspaces: &[crate::state::WorkspaceRec],
+    statuses: &std::collections::BTreeMap<String, crate::runtime::RuntimeStatus>,
+) -> Vec<RemotePaneInfo> {
+    use crate::split_tree::{leaf_ids, leaf_node};
+    let mut claimed: HashSet<&str> = HashSet::new();
     let mut out = Vec::new();
-    for t in app.state::<crate::pty::PtyManager>().live_terms() {
-        let rec = state.open_tabs.iter().find(|r| {
-            let tree = r.split_tree.clone().unwrap_or_else(|| leaf_node(&r.id));
-            tree_has_leaf(&tree, &t.id)
-        });
-        let Some(rec) = rec else { continue };
-        let ws = state.workspaces.iter().find(|w| w.id == rec.workspace_id);
+    for rec in open_tabs {
+        let tree = rec.split_tree.clone().unwrap_or_else(|| leaf_node(&rec.id));
+        for leaf in leaf_ids(&tree) {
+            let Some(t) = live.iter().find(|t| t.id == leaf) else {
+                continue;
+            };
+            if !claimed.insert(t.id.as_str()) {
+                continue;
+            }
+            let ws = workspaces.iter().find(|w| w.id == rec.workspace_id);
+            let status = statuses.get(&t.id);
+            out.push(RemotePaneInfo {
+                id: t.id.clone(),
+                tab_id: rec.id.clone(),
+                title: rec
+                    .title
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| ws.map(|w| w.name.clone()))
+                    .unwrap_or_else(|| "Terminal".to_string()),
+                workspace: ws.map(|w| w.name.clone()).unwrap_or_default(),
+                state: status.and_then(|s| s.state.clone()),
+                runtime: status.and_then(|s| s.runtime.clone()),
+                unclaimed: false,
+            });
+        }
+    }
+    let mut orphans: Vec<&crate::pty::TermInfo> = live
+        .iter()
+        .filter(|t| !claimed.contains(t.id.as_str()))
+        .collect();
+    orphans.sort_by(|a, b| a.id.cmp(&b.id));
+    for t in orphans {
+        let ws = workspaces.iter().find(|w| w.id == t.workspace_id);
         let status = statuses.get(&t.id);
         out.push(RemotePaneInfo {
-            id: t.id,
-            tab_id: rec.id.clone(),
-            title: rec
-                .title
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| ws.map(|w| w.name.clone()))
+            id: t.id.clone(),
+            tab_id: String::new(),
+            title: ws
+                .map(|w| w.name.clone())
                 .unwrap_or_else(|| "Terminal".to_string()),
             workspace: ws.map(|w| w.name.clone()).unwrap_or_default(),
             state: status.and_then(|s| s.state.clone()),
             runtime: status.and_then(|s| s.runtime.clone()),
+            unclaimed: true,
         });
     }
     out
+}
+
+fn pane_list(app: &tauri::AppHandle) -> Vec<RemotePaneInfo> {
+    let state = app.state::<AppStateManager>().get_state();
+    let statuses = crate::runtime::latest_runtime_statuses();
+    let live = app.state::<crate::pty::PtyManager>().live_terms();
+    build_pane_list(&state.open_tabs, &live, &state.workspaces, &statuses)
+}
+
+/* workspaces the phone may target when it creates its own session */
+fn workspace_list(app: &tauri::AppHandle) -> Vec<serde_json::Value> {
+    let state = app.state::<AppStateManager>().get_state();
+    state
+        .workspaces
+        .iter()
+        .map(|w| json!({"id": w.id, "name": w.name}))
+        .collect()
+}
+
+/* the pane list and the workspace list travel together: both feed the
+phone's session list and its create-session sheet */
+fn panes_msg(app: &tauri::AppHandle) -> String {
+    js(&json!({
+        "t": "panes",
+        "panes": pane_list(app),
+        "workspaces": workspace_list(app),
+    }))
 }
 
 /* ---------------- remote page asset ---------------- */
@@ -538,11 +622,7 @@ async fn client_loop(ws: WebSocket, st: WsCtx) {
 
     /* everything a fresh client needs: identity, current state */
     send_json(&mut sender, js(&json!({"t": "hello"}))).await;
-    send_json(
-        &mut sender,
-        js(&json!({"t": "panes", "panes": pane_list(&st.app)})),
-    )
-    .await;
+    send_json(&mut sender, panes_msg(&st.app)).await;
     send_json(
         &mut sender,
         js(&json!({"t": "status", "statuses": crate::runtime::latest_runtime_statuses()})),
@@ -570,9 +650,13 @@ async fn client_loop(ws: WebSocket, st: WsCtx) {
             }
             out = out_rx.recv() => {
                 match out {
-                    Ok(RemoteMsg::View { pane_id: p, text, html }) => {
+                    Ok(RemoteMsg::View { pane_id: p, text, html, before, rows, cols, alt, mouse }) => {
                         if watching.lock_recover().contains(&p) {
-                            let msg = json!({"t": "view", "paneId": p, "text": text, "html": html});
+                            let msg = json!({
+                                "t": "view", "paneId": p, "text": text, "html": html,
+                                "before": before, "rows": rows, "cols": cols, "alt": alt,
+                                "mouse": mouse,
+                            });
                             if !send_json(&mut sender, js(&msg)).await {
                                 break;
                             }
@@ -581,6 +665,8 @@ async fn client_loop(ws: WebSocket, st: WsCtx) {
                     Ok(RemoteMsg::Gone { pane_id: p }) => {
                         if watching.lock_recover().remove(&p) {
                             unwatch(&p);
+                            emit_watched(&st.app);
+                            forget_grid(&p);
                             if !send_json(&mut sender, js(&json!({"t": "gone", "paneId": p}))).await { break; }
                         }
                     }
@@ -597,9 +683,15 @@ async fn client_loop(ws: WebSocket, st: WsCtx) {
         }
     }
     /* a dropped socket must not leave its watches behind, or the tick keeps
-    re-serializing panes nobody is looking at */
-    for p in watching.lock_recover().iter() {
+    re-serializing panes nobody is looking at — and its grid holds die with
+    it, so the desktop panes get their own size back */
+    let still: Vec<String> = watching.lock_recover().iter().cloned().collect();
+    for p in &still {
         unwatch(p);
+        release_watch(&st.app, p);
+    }
+    if !still.is_empty() {
+        emit_watched(&st.app);
     }
 }
 
@@ -611,6 +703,52 @@ fn live_panes(app: &tauri::AppHandle) -> Vec<String> {
         .into_iter()
         .map(|t| t.id)
         .collect()
+}
+
+/* one fresh full render pushed to this socket: the on-demand path both for
+a fresh watch and after a phone resize (the tick only renders panes whose
+output is moving, and a resized idle pane would otherwise show stale
+geometry until its next byte). snapshot_html waits on the daemon for up to
+REQUEST_TIMEOUT, so it runs on the blocking pool: a stalled daemon must not
+tie up a runtime worker. An empty cache (stale daemon, raced attach) falls
+back to a direct daemon read instead of sending a blank view. */
+async fn push_view(
+    app: &tauri::AppHandle,
+    pane_id: &str,
+    sender: &mut SplitSink<WebSocket, Message>,
+) {
+    let app_owned = app.clone();
+    let pid_owned = pane_id.to_string();
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        app_owned
+            .state::<crate::pty::PtyManager>()
+            .snapshot_html(&pid_owned)
+    })
+    .await
+    .ok()
+    .flatten();
+    let (text, html, grid, alt, mouse) = match snap {
+        /* fresh full render wins: cache can hold a text-only tick snapshot
+        whose html is still empty */
+        Some(s) if !s.html.is_empty() => {
+            crate::detect::screen::update_snapshot(pane_id, s.clone());
+            (s.text, s.html, (s.rows, s.cols), s.alt_screen, s.mouse)
+        }
+        _ => (
+            crate::detect::screen::screen_dump(pane_id),
+            crate::detect::screen::screen_dump_html(pane_id),
+            crate::detect::screen::snapshot_grid(pane_id),
+            crate::detect::screen::screen_alt(pane_id),
+            crate::detect::screen::screen_mouse(pane_id),
+        ),
+    };
+    let before = backlog_text(pane_id);
+    let body = js(&json!({
+        "t": "view", "paneId": pane_id, "text": text, "html": html,
+        "before": before, "rows": grid.0, "cols": grid.1, "alt": alt,
+        "mouse": mouse,
+    }));
+    let _ = sender.send(Message::Text(body)).await;
 }
 
 /* strict wire messages from the phone; anything malformed is ignored.
@@ -633,50 +771,33 @@ async fn handle_incoming(
                 if !live_panes(app).iter().any(|id| id == pid) {
                     return;
                 }
-                /* adding to the set, not replacing it: the phone mirrors
-                every pane it shows, and re-watching the same pane must not
-                double its count */
+                /* one viewer pane per connection: switching pills releases
+                the previous pane's watch and its grid hold in the same
+                step, so a phone that forgets to unwatch still cannot pin a
+                desktop pane's size forever */
+                let released: Vec<String> = watching
+                    .lock_recover()
+                    .iter()
+                    .filter(|p| p.as_str() != pid)
+                    .cloned()
+                    .collect();
+                for p in released {
+                    if watching.lock_recover().remove(&p) {
+                        unwatch(&p);
+                        release_watch(app, &p);
+                    }
+                }
+                /* re-watching the same pane must not double its count */
                 if watching.lock_recover().insert(pid.to_string()) {
                     watch(pid);
                 }
-                /* on-demand html render so the very first frame is colored.
-                The tick renders too (see push_dirty), but only once output
-                moves — an idle pane would otherwise stay blank here. An
-                empty cache (stale daemon, raced attach) falls back to a
-                direct daemon read instead of sending a blank view.
-                snapshot_html waits on the daemon for up to
-                REQUEST_TIMEOUT, so it runs on the blocking pool: a
-                stalled daemon must not tie up a runtime worker. */
-                let pid_owned = pid.to_string();
-                let app_owned = app.clone();
-                let snap = tauri::async_runtime::spawn_blocking(move || {
-                    app_owned
-                        .state::<crate::pty::PtyManager>()
-                        .snapshot_html(&pid_owned)
-                })
-                .await
-                .ok()
-                .flatten();
-                let (text, html) = match snap {
-                    /* fresh full render wins: cache can hold a text-only tick
-                    snapshot whose html is still empty */
-                    Some(s) if !s.html.is_empty() => {
-                        crate::detect::screen::update_snapshot(pid, s.clone());
-                        (s.text, s.html)
-                    }
-                    _ => (
-                        crate::detect::screen::screen_dump(pid),
-                        crate::detect::screen::screen_dump_html(pid),
-                    ),
-                };
-                let body = js(&json!({"t": "view", "paneId": pid, "text": text, "html": html}));
-                let _ = sender.send(Message::Text(body)).await;
+                emit_watched(app);
+                push_view(app, pid, sender).await;
             }
         }
         Some("unwatch") => {
-            /* with a paneId it releases just that one, so a pane closing on
-            the desktop (or leaving the phone's grid) leaves the rest live;
-            without one it releases everything this socket holds */
+            /* with a paneId it releases just that one; without one it
+            releases everything this socket holds */
             let wanted = m.get("paneId").and_then(|v| v.as_str());
             let released: Vec<String> = watching
                 .lock_recover()
@@ -687,8 +808,10 @@ async fn handle_incoming(
             for p in released {
                 if watching.lock_recover().remove(&p) {
                     unwatch(&p);
+                    release_watch(app, &p);
                 }
             }
+            emit_watched(app);
         }
         Some("write") => {
             let pid = m.get("paneId").and_then(|v| v.as_str());
@@ -697,6 +820,91 @@ async fn handle_incoming(
             if let Some((pid, data)) = valid_write(&watching.lock_recover(), pid, data, &live) {
                 let _ = app.state::<crate::pty::PtyManager>().write_term(pid, data);
             }
+        }
+        Some("resize") => {
+            /* the phone asserts its viewport grid on a pane it watches; the
+            desktop's own resizes are held off until the viewer leaves */
+            let pid = m.get("paneId").and_then(|v| v.as_str());
+            let cols = m.get("cols").and_then(|v| v.as_u64()).unwrap_or(0);
+            let rows = m.get("rows").and_then(|v| v.as_u64()).unwrap_or(0);
+            let live = live_panes(app);
+            /* bind first: the guard must drop before the await below */
+            let target = valid_grid_target(&watching.lock_recover(), pid, cols, rows, &live);
+            if let Some(pid) = target {
+                phone_grids()
+                    .lock_recover()
+                    .insert(pid.to_string(), (cols as u16, rows as u16));
+                let _ = app.state::<crate::pty::PtyManager>().resize_term(
+                    pid,
+                    cols as u16,
+                    rows as u16,
+                );
+                push_view(app, pid, sender).await;
+            }
+        }
+        Some("create") => {
+            /* a session the desktop does not know about: spawned by the
+            phone, in a workspace it picked, at the phone's grid. It shows
+            up in the pill list as an unclaimed session. */
+            let wsid = m.get("workspaceId").and_then(|v| v.as_str());
+            let cols = m.get("cols").and_then(|v| v.as_u64()).unwrap_or(0);
+            let rows = m.get("rows").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ws = app
+                .state::<AppStateManager>()
+                .get_state()
+                .workspaces
+                .into_iter()
+                .find(|w| Some(w.id.as_str()) == wsid);
+            let Some(ws) = ws else { return };
+            if !valid_grid(cols, rows) {
+                return;
+            }
+            /* create_term waits on the daemon for the new id: blocking pool */
+            let app_owned = app.clone();
+            let ws_id = ws.id.clone();
+            let ws_path = ws.path.clone();
+            let created = tauri::async_runtime::spawn_blocking(move || {
+                app_owned
+                    .state::<crate::pty::PtyManager>()
+                    .create_term(&ws_id, &ws_path, None)
+            })
+            .await
+            .ok();
+            match created {
+                Some(Ok(id)) => {
+                    phone_grids()
+                        .lock_recover()
+                        .insert(id.clone(), (cols as u16, rows as u16));
+                    let _ = app.state::<crate::pty::PtyManager>().resize_term(
+                        &id,
+                        cols as u16,
+                        rows as u16,
+                    );
+                }
+                other => {
+                    let message = other
+                        .and_then(|r| r.err())
+                        .unwrap_or_else(|| "session could not be created".to_string());
+                    let body = js(&json!({"t": "error", "code": "create", "message": message}));
+                    let _ = sender.send(Message::Text(body)).await;
+                }
+            }
+        }
+        Some("close") => {
+            /* only sessions the desktop does not claim may be closed from
+            the phone: a desktop pane's lifecycle belongs to the desktop */
+            let Some(pid) = m.get("paneId").and_then(|v| v.as_str()) else {
+                return;
+            };
+            if !live_panes(app).iter().any(|id| id == pid) {
+                return;
+            }
+            if pane_is_claimed(app, pid) {
+                return;
+            }
+            forget_grid(pid);
+            let _ = app.state::<crate::pty::PtyManager>().kill_term(pid);
+            /* the exit broadcast refreshes the phone's pill list */
         }
         Some("approve") => {
             let rid = m
@@ -710,6 +918,17 @@ async fn handle_incoming(
         }
         _ => {}
     }
+}
+
+/* true when a desktop tab's split tree contains this pane: such a pane's
+lifecycle (create, close, layout) belongs to the desktop */
+fn pane_is_claimed(app: &tauri::AppHandle, pane_id: &str) -> bool {
+    use crate::split_tree::{leaf_node, tree_has_leaf};
+    let state = app.state::<AppStateManager>().get_state();
+    state.open_tabs.iter().any(|r| {
+        let tree = r.split_tree.clone().unwrap_or_else(|| leaf_node(&r.id));
+        tree_has_leaf(&tree, pane_id)
+    })
 }
 
 /* a write is only delivered when it targets a pane this connection may type
@@ -733,6 +952,25 @@ fn valid_write<'a>(
         return None;
     }
     Some((pid, data))
+}
+
+/* a phone-asserted grid follows the same rules as a write: the pane must be
+one this connection watches, still live, and the numbers sane */
+fn valid_grid_target<'a>(
+    watching: &HashSet<String>,
+    pane_id: Option<&'a str>,
+    cols: u64,
+    rows: u64,
+    live: &[String],
+) -> Option<&'a str> {
+    let pid = pane_id?;
+    if !watching.contains(pid) || !valid_grid(cols, rows) {
+        return None;
+    }
+    if !live.iter().any(|id| id == pid) {
+        return None;
+    }
+    Some(pid)
 }
 
 #[cfg(test)]
@@ -814,6 +1052,124 @@ fn broadcast(msg: RemoteMsg) {
     }
 }
 
+/* ---------------- grid arbitration ----------------
+One pty runs one grid, but the phone and the desktop want different sizes.
+While a phone watches a pane it asserts its viewport grid; the desktop's
+resize requests for that pane are then held off and its pane letterboxes at
+the pty grid (the desktop half lives in shared/remote-grid.ts). The
+desktop's desired grid is remembered on every resize request, and the last
+viewer leaving restores it. */
+
+static PHONE_GRIDS: std::sync::OnceLock<Mutex<HashMap<String, (u16, u16)>>> =
+    std::sync::OnceLock::new();
+fn phone_grids() -> &'static Mutex<HashMap<String, (u16, u16)>> {
+    PHONE_GRIDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static DESK_GRIDS: std::sync::OnceLock<Mutex<HashMap<String, (u16, u16)>>> =
+    std::sync::OnceLock::new();
+fn desk_grids() -> &'static Mutex<HashMap<String, (u16, u16)>> {
+    DESK_GRIDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/* ---------------- scrollback backlog ---------------------------------
+The daemon's vt100 screen parser only holds the visible screen, so the
+wire alone gives the phone nothing to scroll back through. The desktop
+renderer owns the full history in its xterm buffer, so it periodically
+pushes the lines above the live screen (see src/src/views/
+remote-backlog.ts) through push_remote_backlog; push_dirty attaches the
+stored text to every View frame as `before`. */
+
+static BACKLOGS: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
+fn backlogs() -> &'static Mutex<HashMap<String, String>> {
+    BACKLOGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/* keep the tail of the history: the lines nearest the screen are the ones
+the phone reads first, and the cap bounds a pane's wire cost */
+const BACKLOG_MAX_BYTES: usize = 64 * 1024;
+
+pub fn store_backlog(pane_id: &str, text: &str) {
+    let mut map = backlogs().lock_recover();
+    if text.is_empty() {
+        map.remove(pane_id);
+        return;
+    }
+    let stored = if text.len() > BACKLOG_MAX_BYTES {
+        /* cut from the front, then drop the partial first line the slice
+        may have landed in the middle of */
+        let mut cut = &text[text.len() - BACKLOG_MAX_BYTES..];
+        if let Some(pos) = cut.find('\n') {
+            cut = &cut[pos + 1..];
+        }
+        cut.to_string()
+    } else {
+        text.to_string()
+    };
+    map.insert(pane_id.to_string(), stored);
+}
+
+fn backlog_text(pane_id: &str) -> String {
+    backlogs()
+        .lock_recover()
+        .get(pane_id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/* bounds for a phone-asserted grid; the daemon clamps to 2x2 anyway, but
+the wire format is checked before it leaves this module */
+const MIN_GRID: u64 = 2;
+const MAX_GRID: u64 = 500;
+
+fn valid_grid(cols: u64, rows: u64) -> bool {
+    (MIN_GRID..=MAX_GRID).contains(&cols) && (MIN_GRID..=MAX_GRID).contains(&rows)
+}
+
+/* the desktop asked for this grid; remembered even while a viewer holds the
+pane, so release restores what the desktop last wanted, not something stale */
+pub fn remember_desktop_grid(pane_id: &str, cols: u16, rows: u16) {
+    if cols as u64 >= MIN_GRID && rows as u64 >= MIN_GRID {
+        desk_grids()
+            .lock_recover()
+            .insert(pane_id.to_string(), (cols, rows));
+    }
+}
+
+/* a remote viewer currently owns this pane's grid: desktop resizes wait */
+pub fn grid_held_by_remote(pane_id: &str) -> bool {
+    phone_grids().lock_recover().contains_key(pane_id)
+}
+
+/* the last viewer left: drop the hold and hand back the desktop's grid */
+fn release_grid(pane_id: &str) -> Option<(u16, u16)> {
+    let held = phone_grids().lock_recover().remove(pane_id).is_some();
+    if held {
+        desk_grids().lock_recover().get(pane_id).copied()
+    } else {
+        None
+    }
+}
+
+/* called on every path that stops a connection watching a pane; restores
+the desktop grid only when no other connection still watches it */
+fn release_watch(app: &tauri::AppHandle, pane_id: &str) {
+    if is_watched(pane_id) {
+        return;
+    }
+    if let Some((cols, rows)) = release_grid(pane_id) {
+        let _ = app
+            .state::<crate::pty::PtyManager>()
+            .resize_term(pane_id, cols, rows);
+    }
+}
+
+/* the pane is gone: nothing to restore, drop both memories */
+fn forget_grid(pane_id: &str) {
+    phone_grids().lock_recover().remove(pane_id);
+    desk_grids().lock_recover().remove(pane_id);
+}
+
 /* ---------------- watched-pane registry ----------------
 The mirror only renders what somebody is actually looking at. Counted per
 connection (two phones may watch one pane) and released on unwatch, on
@@ -841,6 +1197,15 @@ fn unwatch(pane_id: &str) {
     }
 }
 
+/* the desktop needs to know which panes a phone is holding: it blurs those
+panes and overlays "open on your phone". Full id set every time — idempotent,
+no drift. Call after every watch-set mutation (watch/unwatch batch, socket
+close, stop_remote). */
+fn emit_watched(app: &tauri::AppHandle) {
+    let ids: Vec<String> = watched().lock_recover().keys().cloned().collect();
+    let _ = tauri::Emitter::emit(app, "remote:watching", ids);
+}
+
 fn is_watched(pane_id: &str) -> bool {
     watched().lock_recover().contains_key(pane_id)
 }
@@ -855,7 +1220,7 @@ dropped, so an idle pane costs nothing on the wire or in the DOM. */
 fn push_dirty(
     app: &tauri::AppHandle,
     dirty: &Arc<Mutex<std::collections::HashSet<String>>>,
-    last: &Mutex<HashMap<String, String>>,
+    last: &Mutex<HashMap<String, (usize, String)>>,
 ) {
     let pending: Vec<String> = dirty
         .lock_recover()
@@ -870,27 +1235,38 @@ fn push_dirty(
     for pane_id in pending {
         /* ponytail: one blocking daemon round trip per watched pane per tick,
         on a dedicated thread — a stalled daemon delays the mirror only */
-        let (text, html) = match pty.snapshot_html(&pane_id) {
+        let (text, html, grid) = match pty.snapshot_html(&pane_id) {
             Some(s) => {
                 crate::detect::screen::update_snapshot(&pane_id, s.clone());
-                (s.text, s.html)
+                (s.text, s.html, (s.rows, s.cols))
             }
             /* pane gone or daemon unreachable: plain text beats a stale
             colored frame — right content without color beats wrong */
-            None => (crate::detect::screen::screen_dump(&pane_id), String::new()),
+            None => (
+                crate::detect::screen::screen_dump(&pane_id),
+                String::new(),
+                crate::detect::screen::snapshot_grid(&pane_id),
+            ),
         };
-        if last
-            .get(&pane_id)
-            .map(|prev| prev == &text)
-            .unwrap_or(false)
-        {
+        /* the backlog rides along in the diff: it changes (scrollback scrolls
+        off) exactly when new lines land, but a reflow can move it alone */
+        let before = backlog_text(&pane_id);
+        let key = (before.len(), text.clone());
+        if last.get(&pane_id).map(|prev| prev == &key).unwrap_or(false) {
             continue;
         }
-        last.insert(pane_id.clone(), text.clone());
+        last.insert(pane_id.clone(), key);
+        let alt = crate::detect::screen::screen_alt(&pane_id);
+        let mouse = crate::detect::screen::screen_mouse(&pane_id);
         broadcast(RemoteMsg::View {
             pane_id,
             text,
             html,
+            before,
+            rows: grid.0,
+            cols: grid.1,
+            alt,
+            mouse,
         });
     }
 }
@@ -999,10 +1375,47 @@ pub fn start_remote(app: &tauri::AppHandle, state: &AppStateManager) {
             match rx.recv().await {
                 Ok((id, _)) => {
                     d2.lock_recover().remove(&id);
-                    broadcast(RemoteMsg::Json(js(
-                        &json!({"t": "panes", "panes": pane_list(&app2)}),
-                    )));
+                    /* drop any phone-asserted grid first so the panes push
+                    below reports the session as plain unclaimed if the
+                    desktop never claimed it */
+                    forget_grid(&id);
+                    broadcast(RemoteMsg::Json(panes_msg(&app2)));
                     broadcast(RemoteMsg::Gone { pane_id: id });
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+        }
+    });
+    /* a session created anywhere (phone or desktop) refreshes the phone's
+    pill list the moment the daemon confirms its id — the phone never
+    polls for new sessions */
+    let app4 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut rx = app4.state::<crate::pty::PtyManager>().on_term_created();
+        loop {
+            match rx.recv().await {
+                Ok(_) => {
+                    broadcast(RemoteMsg::Json(panes_msg(&app4)));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+        }
+    });
+    /* every daemon-applied resize is a desktop resize candidate; remember
+    it unless a remote viewer currently holds the pane's grid */
+    let app5 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut rx = app5.state::<crate::pty::PtyManager>().on_term_grid();
+        loop {
+            match rx.recv().await {
+                /* pty.rs broadcasts (id, rows, cols) — the daemon echoes
+                rows first; remember_desktop_grid takes (cols, rows) */
+                Ok((id, rows, cols)) => {
+                    if !grid_held_by_remote(&id) {
+                        remember_desktop_grid(&id, cols, rows);
+                    }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return,
@@ -1015,7 +1428,7 @@ pub fn start_remote(app: &tauri::AppHandle, state: &AppStateManager) {
     let run3 = running.clone();
     let app3 = app.clone();
     std::thread::spawn(move || {
-        let last = Mutex::new(HashMap::new());
+        let last: Mutex<HashMap<String, (usize, String)>> = Mutex::new(HashMap::new());
         while run3.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(WATCH_TICK_MS));
             push_dirty(&app3, &d3, &last);
@@ -1036,15 +1449,31 @@ pub fn start_remote(app: &tauri::AppHandle, state: &AppStateManager) {
     *server().lock_recover() = Some(ServerState { kill_tx, running });
 }
 
-pub fn stop_remote() {
+pub fn stop_remote(app: &tauri::AppHandle) {
+    /* every socket dies with the server, so release_watch will never run
+    for them again: hand each held pane its desktop grid back BEFORE the
+    memories are dropped, or the pane letterboxes at the phone grid until
+    the daemon itself restarts */
+    let held: Vec<String> = phone_grids().lock_recover().keys().cloned().collect();
+    for pane_id in held {
+        if let Some((cols, rows)) = release_grid(&pane_id) {
+            let _ = app
+                .state::<crate::pty::PtyManager>()
+                .resize_term(&pane_id, cols, rows);
+        }
+    }
     let Some(st) = server().lock_recover().take() else {
         return;
     };
     let _ = st.kill_tx.send(true);
     st.running.store(false, Ordering::SeqCst);
     *current_out().lock_recover() = None;
-    /* every socket dies with the server; drop their watches with it */
     watched().lock_recover().clear();
+    *connect_mode().lock_recover() = None;
+    emit_watched(app); // the desktop un-blurs every pane it was holding
+    phone_grids().lock_recover().clear();
+    desk_grids().lock_recover().clear();
+    backlogs().lock_recover().clear();
 }
 
 // ---------------- cloudflare quick tunnel (public HTTPS) ----------------
@@ -1296,9 +1725,9 @@ and the next launch finds the port taken. No portable API ties a child to
 its parent's death, so the next launch reclaims its own instead: a
 cloudflared aimed at our port whose parent is init is an orphan by
 construction, and a tunnel a live app is still using has a real parent. */
-fn reap_orphaned_tunnels(port: u16) {
+fn reap_orphaned_tunnels(port: u16, token: Option<&str>) {
     #[cfg(windows)]
-    let _ = port; // no `ps` on Windows; the tunnel dies with its console there
+    let _ = (port, token); // no `ps` on Windows; the tunnel dies with its console there
     #[cfg(not(windows))]
     {
         let target = format!("http://127.0.0.1:{port}");
@@ -1309,7 +1738,7 @@ fn reap_orphaned_tunnels(port: u16) {
             return;
         };
         for line in String::from_utf8_lossy(&list.stdout).lines() {
-            if let Some(pid) = orphan_tunnel_pid(line, &target) {
+            if let Some(pid) = orphan_tunnel_pid(line, &target, token) {
                 let _ = std::process::Command::new("kill")
                     .arg(pid.to_string())
                     .status();
@@ -1318,11 +1747,12 @@ fn reap_orphaned_tunnels(port: u16) {
     }
 }
 
-/* the pid of a cloudflared serving `target` that has no parent left to kill
-it. Split out from the process list so the rule is testable. Windows has no
-`ps`, so the reaper and this rule only exist on the unix side. */
+/* the pid of a cloudflared serving `target` (quick tunnel) or running with
+`token` (named tunnel) that has no parent left to kill it. Split out from the
+process list so the rule is testable. Windows has no `ps`, so the reaper and
+this rule only exist on the unix side. */
 #[cfg(not(windows))]
-fn orphan_tunnel_pid(line: &str, target: &str) -> Option<u32> {
+fn orphan_tunnel_pid(line: &str, target: &str, token: Option<&str>) -> Option<u32> {
     let mut field = line.split_whitespace();
     let pid: u32 = field.next()?.parse().ok()?;
     let ppid: u32 = field.next()?.parse().ok()?;
@@ -1330,25 +1760,80 @@ fn orphan_tunnel_pid(line: &str, target: &str) -> Option<u32> {
         return None; // still owned by a running app
     }
     let args = field.collect::<Vec<_>>().join(" ");
-    if args.contains("cloudflared") && args.contains(target) {
-        Some(pid)
-    } else {
-        None
+    if !args.contains("cloudflared") {
+        return None;
+    }
+    let quick = args.contains(target);
+    let named = token.is_some_and(|t| !t.is_empty() && args.contains(t));
+    (quick || named).then_some(pid)
+}
+
+/* the cloudflared argument list for the two modes: quick tunnel (port URL,
+hostname assigned by Cloudflare on stderr) vs named tunnel (dashboard token,
+stable hostname the user routed). Split out so both shapes stay testable. */
+fn tunnel_args(port: u16, named: Option<(&str, &str)>) -> Vec<String> {
+    match named {
+        Some((token, _host)) => vec![
+            "tunnel".into(),
+            "run".into(),
+            "--token".into(),
+            token.into(),
+        ],
+        None => vec![
+            "tunnel".into(),
+            "--url".into(),
+            format!("http://127.0.0.1:{port}"),
+        ],
     }
 }
 
-pub fn start_tunnel(app: &tauri::AppHandle, port: u16) {
+/* what the panel should say when a named-tunnel cloudflared exits. Named mode
+presets the URL, so the quick-tunnel "no URL printed" rule can't fire there;
+a named child that never registered (bad token, unreachable edge) would
+otherwise leave the panel stuck on "Starting..." forever. Success is decided
+by cloudflared's own log lines, not by absence of error lines. */
+fn named_exit_error(registered: bool, last_error_line: Option<&str>) -> Option<String> {
+    if registered {
+        return None;
+    }
+    Some(match last_error_line {
+        Some(line) => format!("cloudflared exited: {line}"),
+        None => "cloudflared exited before registering the named tunnel — check the token and the tunnel's public hostname in the Cloudflare dashboard.".to_string(),
+    })
+}
+
+pub fn start_tunnel(app: &tauri::AppHandle, state: &AppStateManager) {
     if tunnel_running() {
         return;
     }
-    reap_orphaned_tunnels(port);
+    let prefs = state.get_state().prefs;
+    let port = remote_port(&prefs);
+    let stored = prefs
+        .remote
+        .as_ref()
+        .and_then(|r| Some((r.tunnel_token.as_deref()?, r.tunnel_host.as_deref()?)));
+    /* the panel's explicit choice wins over what is stored (Quick with a
+    saved named config must stay quick); the watchdog's respawns fall back
+    to the stored config */
+    let named = match *connect_mode().lock_recover() {
+        Some(true) => match stored {
+            Some(pair) => Some(pair),
+            None => {
+                *tunnel_error().lock_recover() = Some("Named tunnel is selected but no token + hostname are saved. Fill both fields and press Save, then Connect.".to_string());
+                return;
+            }
+        },
+        Some(false) => None,
+        None => stored,
+    };
+    reap_orphaned_tunnels(port, named.map(|(t, _)| t));
     let bin = bundled_cloudflared(app).or_else(|| crate::shell::find_on_path("cloudflared"));
     let Some(bin) = bin else {
         *tunnel_error().lock_recover() = Some("cloudflared is not bundled for this platform and was not found on PATH. Install it from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/ to enable public HTTPS.".to_string());
         return;
     };
     let mut cmd = std::process::Command::new(&bin);
-    cmd.args(["tunnel", "--url", &format!("http://127.0.0.1:{port}")])
+    cmd.args(tunnel_args(port, named))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -1366,7 +1851,11 @@ pub fn start_tunnel(app: &tauri::AppHandle, port: u16) {
         }
     };
     *tunnel_error().lock_recover() = None;
-    let url: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    /* named mode knows its hostname up front — the URL is the user's own,
+    stable across restarts. Quick mode starts empty and waits for stderr. */
+    let url: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(
+        named.map(|(_t, host)| format!("https://{host}")),
+    ));
     let stderr = child.stderr.take();
     let stdout = child.stdout.take();
     let url2 = url.clone();
@@ -1381,10 +1870,21 @@ pub fn start_tunnel(app: &tauri::AppHandle, port: u16) {
         if let Some(s) = stdout {
             readers.push(Box::new(std::io::BufReader::new(s)));
         }
+        // "Registered tunnel connection" is the one line that proves the
+        // named tunnel actually serves; ERR lines are candidates for the
+        // panel if the child dies without ever registering.
+        let mut registered = false;
+        let mut last_error_line: Option<String> = None;
         for mut r in readers {
             // drain in a nested loop so the first stream doesn't block forever
             // on a dead child; each reader runs to EOF independently
             for line in (&mut r).lines().map_while(Result::ok) {
+                if line.contains("Registered tunnel connection") {
+                    registered = true;
+                }
+                if line.contains("ERR ") {
+                    last_error_line = Some(line.clone());
+                }
                 if let Some(u) = parse_tunnel_url(&line) {
                     let mut cur = url2.lock_recover();
                     if cur.is_none() {
@@ -1393,12 +1893,18 @@ pub fn start_tunnel(app: &tauri::AppHandle, port: u16) {
                 }
             }
         }
-        // if the child exited before printing a URL, surface an error so
-        // the panel doesn't stay stuck on "Starting..."
-        if url2.lock_recover().is_none() {
+        // if the child exited before it is usable, surface an error so the
+        // panel doesn't stay stuck on "Starting..."
+        let pending = url2.lock_recover().is_none();
+        let message = if pending {
+            Some("cloudflared exited without printing a tunnel URL — check network access or try again.".to_string())
+        } else {
+            named_exit_error(registered, last_error_line.as_deref())
+        };
+        if let Some(message) = message {
             let mut err = tunnel_error().lock_recover();
             if err.is_none() {
-                *err = Some("cloudflared exited without printing a tunnel URL — check network access or try again.".to_string());
+                *err = Some(message);
             }
         }
     });
@@ -1457,11 +1963,14 @@ fn qr_svg(url: &str) -> Option<String> {
 pub fn pairing_info(state: &AppStateManager) -> RemotePairing {
     let prefs = state.get_state().prefs;
     let port = remote_port(&prefs);
-    let token = prefs
-        .remote
-        .as_ref()
-        .and_then(|r| r.token.clone())
-        .unwrap_or_default();
+    let remote = prefs.remote.as_ref();
+    let token = remote.and_then(|r| r.token.clone()).unwrap_or_default();
+    let named = remote.and_then(|r| {
+        r.tunnel_token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .zip(r.tunnel_host.as_deref().filter(|h| !h.is_empty()))
+    });
     let base = tunnel_url();
     let paired = base.clone().map(|u| format!("{u}/?t={token}"));
     let urls = pairing_url(base, &token);
@@ -1477,6 +1986,8 @@ pub fn pairing_info(state: &AppStateManager) -> RemotePairing {
         tunnel_url: paired.clone(),
         tunnel_qr: paired.as_deref().and_then(qr_svg),
         tunnel_error: tunnel_error().lock_recover().clone(),
+        named: named.is_some(),
+        tunnel_host: named.map(|(_t, h)| h.to_string()),
     }
 }
 
@@ -1490,6 +2001,8 @@ pub fn set_remote_enabled(
             enabled: None,
             port: None,
             token: None,
+            tunnel_token: None,
+            tunnel_host: None,
         });
         r.enabled = Some(on);
     });
@@ -1498,29 +2011,54 @@ pub fn set_remote_enabled(
         /* HTTPS is the only access path — the tunnel always follows the
         local server */
         if remote_running() {
-            start_tunnel(app, remote_port(&state.get_state().prefs));
+            start_tunnel(app, state);
         }
     } else {
         stop_tunnel();
-        stop_remote();
+        stop_remote(app);
     }
     pairing_info(state)
 }
 
-/* boot-time restore: Electron's index.ts calls startRemote() when
-prefs.remote.enabled was persisted true from a prior session. The
-Tauri setup hook has no equivalent — without this, `enabled` shows
-"On" from disk while the server/tunnel never actually starts, so the
-panel is stuck on "Starting..." until the user manually flips it. */
+/* the tunnel mode the panel asked for this connection: Some(true) = named,
+Some(false) = quick, None = derive from stored prefs (watchdog respawns).
+Lets the user pick Quick while a named config stays saved, and vice versa,
+without the choice deleting anything. Cleared when remote stops. */
+fn connect_mode() -> &'static Mutex<Option<bool>> {
+    static MODE: std::sync::OnceLock<Mutex<Option<bool>>> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| Mutex::new(None))
+}
+
+/* the panel's Connect button: one explicit start with the chosen tunnel mode
+(see connect_mode). `set_remote_enabled` remains the plain on/off path. */
+pub fn connect_remote(
+    app: &tauri::AppHandle,
+    state: &AppStateManager,
+    named: bool,
+) -> RemotePairing {
+    *connect_mode().lock_recover() = Some(named);
+    let pairing = set_remote_enabled(app, state, true);
+    if !remote_running() {
+        *connect_mode().lock_recover() = None; // the start failed; nothing will consume it
+    }
+    pairing
+}
+
+/* Remote stays OFF on every launch, whatever the stored toggle said: the
+server (and its public tunnel) must never come up uninvited — pairing is an
+explicit Connect in the panel. Pairing tokens and tunnel config persist, so
+an already-paired phone needs no re-scan; only the switch is flipped off. */
 pub fn restore_on_startup(app: &tauri::AppHandle, state: &AppStateManager) {
-    let prefs = state.get_state().prefs;
-    if !remote_enabled(&prefs) {
-        return;
-    }
-    start_remote(app, state);
-    if remote_running() {
-        start_tunnel(app, remote_port(&state.get_state().prefs));
-    }
+    force_enabled_off(state);
+    emit_watched(app);
+}
+
+fn force_enabled_off(state: &AppStateManager) {
+    state.patch_prefs(|p| {
+        if let Some(r) = p.remote.as_mut() {
+            r.enabled = Some(false);
+        }
+    });
 }
 
 /* Nothing replaces a tunnel that dies on its own: cloudflared gives up when
@@ -1544,7 +2082,7 @@ pub fn spawn_tunnel_watchdog(app: &tauri::AppHandle) {
                 continue;
             }
             if !tunnel_running() {
-                start_tunnel(&app, remote_port(&state.get_state().prefs));
+                start_tunnel(&app, &state);
             }
         }
     });
@@ -1560,18 +2098,61 @@ pub fn set_remote_port(
             enabled: None,
             port: None,
             token: None,
+            tunnel_token: None,
+            tunnel_host: None,
         });
         r.port = Some(port);
     });
     if remote_running() {
         let had_tunnel = tunnel_running();
-        stop_remote();
+        stop_remote(app);
         start_remote(app, state);
         if had_tunnel && remote_running() {
-            start_tunnel(app, port);
+            start_tunnel(app, state);
         }
     }
     pairing_info(state)
+}
+
+/* persists the named-tunnel settings and recycles the tunnel so a change
+takes effect without a full remote off/on cycle. None keeps the stored
+value (the renderer omits whatever the user left alone — editing just the
+hostname must not wipe a saved token); an empty string clears the field
+(the panel's "use quick tunnel" action sends those for both fields). */
+pub fn set_remote_tunnel(
+    app: &tauri::AppHandle,
+    state: &AppStateManager,
+    token: Option<String>,
+    host: Option<String>,
+) -> RemotePairing {
+    state.patch_prefs(|p| {
+        let r = p.remote.get_or_insert(RemotePrefs {
+            enabled: None,
+            port: None,
+            token: None,
+            tunnel_token: None,
+            tunnel_host: None,
+        });
+        merge_tunnel_field(&mut r.tunnel_token, token);
+        merge_tunnel_field(&mut r.tunnel_host, host);
+    });
+    if remote_running() {
+        let had_tunnel = tunnel_running();
+        stop_tunnel();
+        if had_tunnel {
+            start_tunnel(app, state);
+        }
+    }
+    pairing_info(state)
+}
+
+/* None keeps whatever is stored, empty-after-trim clears, anything else
+replaces. Split out so the keep-vs-clear contract is testable. */
+fn merge_tunnel_field(dst: &mut Option<String>, incoming: Option<String>) {
+    if let Some(v) = incoming {
+        let v = v.trim().to_string();
+        *dst = (!v.is_empty()).then_some(v);
+    }
 }
 
 /* ---------------- tests ---------------- */
@@ -1592,6 +2173,45 @@ mod tests {
     }
 
     #[test]
+    fn merge_tunnel_field_none_keeps_empty_clears_otherwise_replaces() {
+        let mut stored = Some("old".to_string());
+        merge_tunnel_field(&mut stored, None); // untouched field keeps the saved value
+        assert_eq!(stored.as_deref(), Some("old"));
+        merge_tunnel_field(&mut stored, Some("  ".into())); // blank clears
+        assert_eq!(stored, None);
+        merge_tunnel_field(&mut stored, Some("  new host  ".into())); // trimmed replace
+        assert_eq!(stored.as_deref(), Some("new host"));
+    }
+
+    #[test]
+    fn boot_forces_remote_off_and_keeps_pairing_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "bentomux-remote-boot-{}-{}",
+            "off",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppStateManager::new(dir.join("bentomux.json"));
+        state.patch_prefs(|p| {
+            let r = p.remote.get_or_insert(RemotePrefs {
+                enabled: None,
+                port: None,
+                token: None,
+                tunnel_token: None,
+                tunnel_host: None,
+            });
+            r.enabled = Some(true);
+            r.tunnel_host = Some("remote.example.com".into());
+        });
+        force_enabled_off(&state);
+        let r = state.get_state().prefs.remote.expect("remote prefs kept");
+        assert_eq!(r.enabled, Some(false)); // switch off...
+        assert_eq!(r.tunnel_host.as_deref(), Some("remote.example.com")); // ...config kept
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn remote_pane_info_serializes_camel_case() {
         let p = RemotePaneInfo {
             id: "t-1".into(),
@@ -1600,11 +2220,181 @@ mod tests {
             workspace: "proj".into(),
             state: Some(crate::runtime::AgentRunState::Working),
             runtime: Some("claude".into()),
+            unclaimed: false,
         };
         let s = js(&p);
         assert!(s.contains("\"id\":\"t-1\""));
         assert!(s.contains("\"state\":\"working\""));
+        assert!(s.contains("\"unclaimed\":false"));
         assert!(!s.contains('_'));
+    }
+
+    /* ---- pane list: session identity must not depend on desktop layout ---- */
+
+    use std::collections::BTreeMap;
+
+    use crate::split_tree::PaneNode;
+
+    fn ws_rec(id: &str, name: &str) -> crate::state::WorkspaceRec {
+        crate::state::WorkspaceRec {
+            id: id.into(),
+            path: format!("/tmp/{id}"),
+            name: name.into(),
+        }
+    }
+    fn tab_rec(
+        id: &str,
+        ws: &str,
+        tree: Option<PaneNode>,
+        title: Option<&str>,
+    ) -> crate::state::TabRec {
+        crate::state::TabRec {
+            id: id.into(),
+            workspace_id: ws.into(),
+            split_tree: tree,
+            title: title.map(Into::into),
+        }
+    }
+    fn term_rec(id: &str) -> crate::pty::TermInfo {
+        crate::pty::TermInfo {
+            id: id.into(),
+            workspace_id: "ws-1".into(),
+            pid: 1,
+            alive: true,
+        }
+    }
+    fn leaf(id: &str) -> PaneNode {
+        PaneNode::Leaf { id: id.into() }
+    }
+
+    /* tabs in saved order, each tab's panes in leaf order — a split tab
+    contributes one entry per leaf, not one entry per tab */
+    #[test]
+    fn panes_follow_saved_tab_order_and_split_tree_leaf_order() {
+        let tree = PaneNode::Split {
+            key: "k".into(),
+            dir: crate::split_tree::Dir::V,
+            first: Box::new(leaf("t-b")),
+            second: Box::new(leaf("t-c")),
+        };
+        let tabs = vec![
+            tab_rec("tab-1", "ws-1", Some(leaf("t-a")), Some("Main")),
+            tab_rec("tab-2", "ws-1", Some(tree), None),
+        ];
+        let live = vec![term_rec("t-c"), term_rec("t-a"), term_rec("t-b")];
+        let out = build_pane_list(&tabs, &live, &[ws_rec("ws-1", "Proj")], &BTreeMap::new());
+        let ids: Vec<&str> = out.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["t-a", "t-b", "t-c"]);
+        assert!(out.iter().all(|p| !p.unclaimed));
+        assert_eq!(out[0].tab_id, "tab-1");
+        assert_eq!(out[0].title, "Main");
+        /* no tab title: the workspace name fills in, not a pane position */
+        assert_eq!(out[1].title, "Proj");
+        assert_eq!(out[1].workspace, "Proj");
+    }
+
+    /* a live terminal no desktop tab claims (a phone-created session) is
+    still addressable: listed after the claimed panes, flagged unclaimed */
+    #[test]
+    fn orphan_sessions_are_listed_after_claimed_panes() {
+        let tabs = vec![tab_rec("tab-1", "ws-1", Some(leaf("t-a")), None)];
+        let live = vec![term_rec("t-z"), term_rec("t-a")];
+        let out = build_pane_list(&tabs, &live, &[ws_rec("ws-1", "Proj")], &BTreeMap::new());
+        let ids: Vec<&str> = out.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["t-a", "t-z"]);
+        assert!(!out[0].unclaimed);
+        assert!(out[1].unclaimed);
+        assert_eq!(out[1].tab_id, "", "an orphan has no desktop tab");
+        assert_eq!(out[1].title, "Proj");
+    }
+
+    /* a tab whose pane is not live contributes nothing, and a claimed pane
+    is never duplicated — reordering the saved tabs must not reorder the
+    session ids the phone sees relative to the tree leaves */
+    #[test]
+    fn dead_tabs_contribute_nothing_and_live_leaves_are_not_duplicated() {
+        let tabs = vec![
+            tab_rec("tab-dead", "ws-1", Some(leaf("t-gone")), None),
+            tab_rec("tab-1", "ws-1", Some(leaf("t-a")), None),
+        ];
+        let live = vec![term_rec("t-a")];
+        let out = build_pane_list(&tabs, &live, &[ws_rec("ws-1", "Proj")], &BTreeMap::new());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "t-a");
+        assert_eq!(out[0].title, "Proj");
+    }
+
+    /* ---- phone-asserted grids ---- */
+
+    #[test]
+    fn grid_bounds_reject_zero_tiny_and_huge() {
+        assert!(valid_grid(80, 24));
+        assert!(!valid_grid(0, 24));
+        assert!(!valid_grid(80, 0));
+        assert!(!valid_grid(1, 1));
+        assert!(!valid_grid(501, 24));
+        assert!(!valid_grid(80, 501));
+    }
+
+    /* a resize is only valid for a pane this connection watches, still
+    live, with sane numbers — anything else is ignored */
+    #[test]
+    fn grid_target_requires_watched_live_and_sane() {
+        use std::collections::HashSet;
+        let mut watching: HashSet<String> = HashSet::new();
+        watching.insert("t-1".into());
+        let live = vec!["t-1".to_string()];
+        assert_eq!(
+            valid_grid_target(&watching, Some("t-1"), 80, 24, &live),
+            Some("t-1")
+        );
+        /* not watched by this connection */
+        assert_eq!(
+            valid_grid_target(&watching, Some("t-2"), 80, 24, &live),
+            None
+        );
+        /* dead pane */
+        assert_eq!(valid_grid_target(&watching, Some("t-1"), 80, 24, &[]), None);
+        /* insane grid */
+        assert_eq!(
+            valid_grid_target(&watching, Some("t-1"), 0, 24, &live),
+            None
+        );
+        /* no pane named */
+        assert_eq!(valid_grid_target(&watching, None, 80, 24, &live), None);
+    }
+
+    /* the hold/release state machine: a phone grid pins the pane, and the
+    release hands back what the desktop last asked for — even if that ask
+    arrived while the phone still held it */
+    #[test]
+    fn phone_grid_hold_and_release_restores_desktop_grid() {
+        let pane = format!("hold-{}-{}", line!(), std::process::id());
+        remember_desktop_grid(&pane, 120, 40);
+        assert!(!grid_held_by_remote(&pane));
+        phone_grids().lock_recover().insert(pane.clone(), (60, 20));
+        assert!(grid_held_by_remote(&pane));
+        /* desktop refits while held: remembered, applied later */
+        remember_desktop_grid(&pane, 100, 30);
+        assert_eq!(release_grid(&pane), Some((100, 30)));
+        assert!(!grid_held_by_remote(&pane));
+        assert_eq!(release_grid(&pane), None, "second release is a no-op");
+        /* tiny desktop grids are never remembered: nothing to restore */
+        let pane2 = format!("hold-{}-{}", line!(), std::process::id());
+        remember_desktop_grid(&pane2, 1, 1);
+        phone_grids().lock_recover().insert(pane2.clone(), (60, 20));
+        assert_eq!(release_grid(&pane2), None);
+        forget_grid(&pane2);
+    }
+
+    #[test]
+    fn forget_grid_drops_both_memories() {
+        let pane = format!("forget-{}-{}", line!(), std::process::id());
+        remember_desktop_grid(&pane, 120, 40);
+        phone_grids().lock_recover().insert(pane.clone(), (60, 20));
+        forget_grid(&pane);
+        assert!(!grid_held_by_remote(&pane));
+        assert_eq!(release_grid(&pane), None);
     }
     #[cfg(not(windows))]
     #[test]
@@ -1612,18 +2402,86 @@ mod tests {
         let target = "http://127.0.0.1:8765";
         /* an app killed with SIGKILL leaves this: no parent left to kill it */
         let orphan = "  45925     1 /Users/x/cloudflared tunnel --url http://127.0.0.1:8765";
-        assert_eq!(orphan_tunnel_pid(orphan, target), Some(45925));
+        assert_eq!(orphan_tunnel_pid(orphan, target, None), Some(45925));
         /* a tunnel a live app is still using has a real parent: hands off */
         let live = "  45925 12345 /Users/x/cloudflared tunnel --url http://127.0.0.1:8765";
-        assert_eq!(orphan_tunnel_pid(live, target), None);
+        assert_eq!(orphan_tunnel_pid(live, target, None), None);
         /* another app's tunnel, a different port, or no tunnel at all */
-        assert_eq!(orphan_tunnel_pid(orphan, "http://127.0.0.1:9999"), None);
         assert_eq!(
-            orphan_tunnel_pid("  45925     1 /usr/bin/ssh -p 8765 elsewhere", target),
+            orphan_tunnel_pid(orphan, "http://127.0.0.1:9999", None),
             None
         );
-        assert_eq!(orphan_tunnel_pid("garbage", target), None);
-        assert_eq!(orphan_tunnel_pid("", target), None);
+        assert_eq!(
+            orphan_tunnel_pid("  45925     1 /usr/bin/ssh -p 8765 elsewhere", target, None),
+            None
+        );
+        assert_eq!(orphan_tunnel_pid("garbage", target, None), None);
+        assert_eq!(orphan_tunnel_pid("", target, None), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_named_tunnel_orphan_is_reclaimed_by_its_token() {
+        /* named mode carries no --url: the token in the args is the marker */
+        let orphan = "  45930     1 /Users/x/cloudflared tunnel run --token eyJabc123";
+        assert_eq!(
+            orphan_tunnel_pid(orphan, "http://127.0.0.1:8765", Some("eyJabc123")),
+            Some(45930)
+        );
+        /* a live named tunnel has a real parent: hands off */
+        let live = "  45930 999 /Users/x/cloudflared tunnel run --token eyJabc123";
+        assert_eq!(
+            orphan_tunnel_pid(live, "http://127.0.0.1:8765", Some("eyJabc123")),
+            None
+        );
+        /* a different token or no token does not match a named orphan */
+        assert_eq!(
+            orphan_tunnel_pid(orphan, "http://127.0.0.1:8765", Some("eyJother")),
+            None
+        );
+        assert_eq!(
+            orphan_tunnel_pid(orphan, "http://127.0.0.1:8765", None),
+            None
+        );
+        /* an empty token never claims everything */
+        assert_eq!(
+            orphan_tunnel_pid(orphan, "http://127.0.0.1:8765", Some("")),
+            None
+        );
+    }
+
+    #[test]
+    fn tunnel_args_come_in_two_shapes() {
+        assert_eq!(
+            tunnel_args(8765, None),
+            vec![
+                "tunnel".to_string(),
+                "--url".to_string(),
+                "http://127.0.0.1:8765".to_string()
+            ]
+        );
+        assert_eq!(
+            tunnel_args(8765, Some(("eyJtok", "remote.example.com"))),
+            vec![
+                "tunnel".to_string(),
+                "run".to_string(),
+                "--token".to_string(),
+                "eyJtok".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn named_tunnel_exit_error_reflects_registration() {
+        assert!(named_exit_error(true, Some("ERR x")).is_none());
+        assert_eq!(
+            named_exit_error(false, Some("ERR invalid token")),
+            Some("cloudflared exited: ERR invalid token".to_string())
+        );
+        assert_eq!(
+            named_exit_error(false, None),
+            Some("cloudflared exited before registering the named tunnel — check the token and the tunnel's public hostname in the Cloudflare dashboard.".to_string())
+        );
     }
 
     /* a child that exits right away, so its polls report it as gone */
@@ -1837,6 +2695,38 @@ mod smoke_socket_conversion {
         let _guard = tauri::async_runtime::handle().inner().enter();
         listener.set_nonblocking(true).unwrap();
         let _tokio_listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod smoke_backlog {
+    use super::*;
+
+    /* the renderer-pushed history: keeps the tail near the screen, drops
+    partial lines at the cap, and empties when the pane closes */
+    #[test]
+    fn stores_and_clears_backlog() {
+        store_backlog("p-b1", "line one\nline two\n");
+        assert_eq!(backlog_text("p-b1"), "line one\nline two\n");
+        store_backlog("p-b1", "");
+        assert_eq!(backlog_text("p-b1"), "");
+    }
+
+    #[test]
+    fn backlog_cap_keeps_tail_at_line_boundary() {
+        /* one long line + a marker line at the end; the marker must survive,
+        the long line must be cut at a \n, not mid-line */
+        let long = "x".repeat(BACKLOG_MAX_BYTES + 32);
+        let text = format!("{long}\nlast line\n");
+        store_backlog("p-b2", &text);
+        let stored = backlog_text("p-b2");
+        assert!(stored.len() <= BACKLOG_MAX_BYTES);
+        assert!(stored.ends_with("last line\n"));
+        assert!(
+            !stored.starts_with("xxx"),
+            "cut must land on a line boundary"
+        );
+        store_backlog("p-b2", "");
     }
 }
 

@@ -1004,6 +1004,13 @@ pub fn pty_resize(
     rows: u16,
     pty: State<'_, PtyManager>,
 ) -> Result<(), String> {
+    /* a desktop refit remembers the grid the pane settled at, then skips
+    applying it while a remote viewer holds the pane's grid — the desktop
+    re-applies it itself when the viewer leaves (see remote.rs) */
+    crate::remote::remember_desktop_grid(&id, cols, rows);
+    if crate::remote::grid_held_by_remote(&id) {
+        return Ok(());
+    }
     pty.resize_term(&id, cols, rows)
 }
 
@@ -1313,12 +1320,57 @@ pub fn remote_set_enabled(
 }
 
 #[tauri::command]
+pub fn remote_connect(
+    app: tauri::AppHandle,
+    named: bool,
+    state: State<'_, AppStateManager>,
+) -> crate::remote::RemotePairing {
+    crate::remote::connect_remote(&app, &state, named)
+}
+
+#[tauri::command]
 pub fn remote_set_port(
     app: tauri::AppHandle,
     port: u16,
     state: State<'_, AppStateManager>,
 ) -> crate::remote::RemotePairing {
     crate::remote::set_remote_port(&app, &state, port)
+}
+#[tauri::command]
+pub fn remote_set_tunnel(
+    app: tauri::AppHandle,
+    state: State<'_, AppStateManager>,
+    token: Option<String>,
+    host: Option<String>,
+) -> crate::remote::RemotePairing {
+    crate::remote::set_remote_tunnel(&app, &state, token, host)
+}
+
+/* the desktop renderer pushes the scrollback above each pane's live screen
+(its xterm buffer is the only place it exists) for the phone to render */
+#[tauri::command]
+pub fn push_remote_backlog(pane_id: String, text: String) {
+    crate::remote::store_backlog(&pane_id, &text);
+    /* debug-only diagnostic: appends whether renderer pushes actually arrive
+    (tmp dir, one short line per call). Release builds compile this out. */
+    #[cfg(debug_assertions)]
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::env::temp_dir().join("bentomux-backlog-debug.log"))
+    {
+        use std::io::Write as _;
+        let _ = writeln!(f, "{} pane={} len={}", chrono_now(), pane_id, text.len());
+    }
+}
+
+/* wall-clock seconds since the unix epoch, no chrono dependency */
+#[cfg(debug_assertions)]
+fn chrono_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /* ---------------- window chrome ---------------- */
@@ -1384,13 +1436,13 @@ Only Windows needs any of it: the lock is on a file the installer rewrites.
 macOS/Linux unlink the old bundle and leave running processes alone, so the
 daemon — and every live pane in it — is left running. */
 #[tauri::command]
-pub fn shutdown_for_update(pty: State<'_, PtyManager>) {
+pub fn shutdown_for_update(pty: State<'_, PtyManager>, app: tauri::AppHandle) {
     if !cfg!(target_os = "windows") {
         return;
     }
     pty.shutdown_host();
     crate::remote::stop_tunnel();
-    crate::remote::stop_remote();
+    crate::remote::stop_remote(&app);
 }
 
 /* Stage pasted clipboard bytes as a temp file and return the absolute path.
@@ -2094,6 +2146,8 @@ mod tests {
                 cwd: "/work/here".into(),
                 rows: 24,
                 cols: 80,
+                alt_screen: false,
+                mouse: String::new(),
             },
         );
         assert_eq!(pane_cwd("cwd-cmd-test".into()), Some("/work/here".into()));
