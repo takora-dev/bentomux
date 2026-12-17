@@ -1113,7 +1113,6 @@ mod tests {
                 .create_term(&workspace.id, &workspace.path, Some("cmd"))
                 .expect("spawn");
             let mut rx = manager.on_term_data();
-            manager.attach(&id);
             manager.write_term(&id, &command).expect("start fixture");
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             let mut raw = String::new();
@@ -1716,7 +1715,6 @@ setTimeout(() => process.exit(0), 15000);
                 .create_term(&workspace.id, &workspace.path, Some("powershell"))
                 .expect("spawn");
             let mut rx = manager.on_term_data();
-            manager.attach(&id);
             /* start the agent and let it settle into its TUI. The stream has
             to be drained while it runs: it is a bounded broadcast, so a
             long sleep would overflow it and lose exactly the frames
