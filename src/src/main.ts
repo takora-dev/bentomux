@@ -20,6 +20,7 @@ import {
   clearTerminalSelections,
   seedPaneRatios,
   parkTerminalPage,
+  setRemoteHeldPanes,
 } from './views/terminal';
 import { initKeyboard } from './keyboard';
 import { applyMotionPref, replay } from './motion';
@@ -1008,6 +1009,7 @@ async function boot(): Promise<void> {
        the +N -N stays in sync without the user opening the panel. */
     if (wsId === db.activeWorkspaceId) void refreshChangesPill();
   });
+  api.onRemoteWatching(setRemoteHeldPanes);
   subscribeRuntime();
   initAgentEvents();
 

@@ -623,6 +623,16 @@ html.drag-on, html.drag-on *{cursor:grabbing !important;user-select:none !import
 .pane-move-handle{opacity:0;pointer-events:none}
 .pane.focused > .pane-move-handle,.pane:hover > .pane-move-handle,.pane-move-handle:focus-visible{opacity:1;pointer-events:auto}
 .pane-move-handle:hover,.pane-move-handle:focus-visible{color:var(--ink);background:var(--line);border-radius:var(--r-md)}
+/* a pane a phone is watching: only that terminal blurs and locks — other
+   panes stay fully usable. The overlay carries the explanation; the sheet
+   stays crisp above the blurred xterm. */
+.pane.remote-held > .terminal-host,.terminal-host.remote-held{filter:blur(12px) saturate(.85);opacity:.55;pointer-events:none;user-select:none}
+.pane-remote-overlay{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;padding:16px;cursor:not-allowed}
+.pane-remote-card{display:flex;gap:10px;align-items:flex-start;max-width:360px;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-md);background:color-mix(in srgb,var(--content-bg) 92%,transparent);color:var(--ink);box-shadow:0 8px 28px rgb(0 0 0 / .28)}
+.pane-remote-icon{flex:0 0 auto;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+.pane-remote-copy{display:flex;flex-direction:column;gap:3px;font-size:12px;line-height:1.35}
+.pane-remote-copy strong{font-size:13px}
+.pane-remote-copy span{color:var(--ink-2)}
 body.terminal-pane-dragging,body.terminal-pane-dragging *{cursor:grabbing!important;user-select:none!important}
 .pane[data-drop-side]::after{content:'';position:absolute;z-index:5;inset:var(--term-pad);pointer-events:none;background:color-mix(in srgb,var(--accent) 22%,transparent);border:2px solid var(--accent);border-radius:var(--r-md)}
 .pane[data-drop-side="left"]::after{right:50%}

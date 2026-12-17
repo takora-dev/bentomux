@@ -16,6 +16,7 @@ import { openContextMenu, type MenuEntry } from '../components/menu';
 import { emitPaneFocused } from '../main';
 import { renderSidebar, currentNewLeaves } from '../render';
 import { leafIds, type PaneNode } from '../../shared/split-tree';
+import { gridEchoAction, heldOffProposal } from '../../shared/remote-grid';
 import type { FileDropEvent } from '../../shared/types';
 import { db } from '../store';
 import { terminalBackgroundIsTransparent, xtermTheme } from '../terminal-theme';
@@ -23,6 +24,7 @@ import { splitTerminalPane, closeTerminalPane, moveTerminalPane, setNodeDir, syn
 import { wirePaneDrag, type PaneSide } from './pane-drag';
 import { SCROLL_SENSITIVITY, WINDOWS_SCROLL_SENSITIVITY, wireWheelGuard } from './wheel';
 import { wireClickFallback } from './click-fallback';
+import { registerRemotePane, notePtyExit } from './remote-backlog';
 import api from '../../preload/bentomux';
 
 interface Live {
@@ -33,9 +35,10 @@ interface Live {
   observer: ResizeObserver | null;
   lastCols: number;
   lastRows: number;
-  /* how many times the daemon was asked to match this pane's grid, and the
-     grid it last reported. Both drive reconcileGrid(). */
-  gridRetries: number;
+  /* true while a remote viewer holds this pane's grid: the daemon runs at
+     the viewer's size, so refit keeps the display there instead of fighting
+     (see remote-grid.ts and reconcileGrid). */
+  foreignGrid: boolean;
   daemonRows: number;
   daemonCols: number;
   /* the daemon does not own this pane (a stale tab after a restart): it can
@@ -169,6 +172,25 @@ function refitTerminal(live: Live, notifyPty = false): void {
        and wait for a real one. */
     const proposal = live.fit.proposeDimensions();
     if (!proposal || proposal.rows < 2) return;
+    /* a remote viewer holds this pane's grid: the pty is at the viewer's
+       size, so refitting the display to the desktop's box would draw the
+       pane on a grid the shell is not writing for. Hold the display at the
+       daemon's grid until the viewer leaves. */
+    if (live.foreignGrid) {
+      const daemon = { rows: live.daemonRows, cols: live.daemonCols };
+      if (heldOffProposal(proposal, daemon)) {
+        if (proposal.cols !== daemon.cols || proposal.rows !== daemon.rows) {
+          try { live.term.resize(daemon.cols, daemon.rows); } catch { /* parked */ }
+          /* the sent-grid gate: the resize below must not reach the pty */
+          live.lastCols = daemon.cols;
+          live.lastRows = daemon.rows;
+        }
+        return;
+      }
+      /* the daemon no longer reports the held grid: the viewer left and
+         release_watch restored the desktop's size — refit freely again */
+      live.foreignGrid = false;
+    }
     /* fit() clears the renderer before it compares sizes, so calling it on a
        grid that already matches still repaints every cell. ResizeObserver
        fires on every layout pass — and a sidebar status tick is a layout
@@ -349,33 +371,37 @@ export function applyTerminalFont(): void {
    it silently for an id it does not have. Until it answers with the grid it
    actually applied, the renderer cannot tell "landed" from "ignored", and a
    pane drawing at 100 cols into a pty reflowing at 80 renders every line of a
-   TUI in the wrong place. The daemon now echoes the applied grid; this is the
-   other half — ask again when it disagrees, then draw at the pty's size. */
-function reconcileGrid(live: Live, rows: number, cols: number): void {
+   TUI in the wrong place. The daemon echoes the applied grid together with
+   whether a remote viewer holds it; this is the other half — a mismatch from
+   a held grid is adopted (commands.rs suppresses the desktop's resize while
+   it does), a mismatch with no holder is an orphaned hold (stop_remote's
+   restore never ran, e.g. a hard kill) and the desktop re-asserts its own
+   size on the next refit. */
+function reconcileGrid(live: Live, rows: number, cols: number, held: boolean): void {
   if (rows < 2 || cols < 2) return;
   live.daemonRows = rows;
   live.daemonCols = cols;
-  if (live.term.rows === rows && live.term.cols === cols) {
-    live.gridRetries = 0;
-    return;
-  }
-  if (live.gridRetries < 3) {
-    live.gridRetries += 1;
-    live.lastCols = live.term.cols;
-    live.lastRows = live.term.rows;
-    api.resizeTab(live.id, live.lastCols, live.lastRows);
-    return;
-  }
-  /* three requests and the daemon still runs a different grid: stop fighting
-     it. Draw at the pty's size so the pane and the shell agree, even if the
-     text area shrinks — a slightly smaller pane beats every line misplaced. */
-  console.warn(
-    '[terminal] daemon grid does not match the pane, drawing at the pty size:',
-    live.id, { daemon: [cols, rows], pane: [live.term.cols, live.term.rows] },
+  const action = gridEchoAction(
+    { rows: live.term.rows, cols: live.term.cols },
+    { rows, cols },
+    held,
   );
-  live.gridRetries = 0;
+  if (action === 'match') {
+    /* the daemon runs the grid the pane already draws at */
+    live.foreignGrid = false;
+    return;
+  }
+  if (action === 'reassert') {
+    /* nobody owns the daemon's grid: take the desktop's size back NOW.
+       Waiting for the next refit parks the pane at the orphaned grid until
+       a layout change happens to fire one — a Settings toggle never does. */
+    live.foreignGrid = false;
+    refitTerminal(live, true);
+    return;
+  }
+  live.foreignGrid = true;
   /* set the sent grid first so the onResize this triggers does not bounce a
-     fourth request back at the daemon */
+     request back at the daemon */
   live.lastCols = cols;
   live.lastRows = rows;
   try { live.term.resize(cols, rows); } catch { /* pane between mounts */ }
@@ -412,9 +438,9 @@ export function initTerminalEvents(): void {
     if (live) live.term.write('\r\n\x1b[2m[process exited]\x1b[0m\r\n');
   });
   /* the grid the daemon actually applied — see reconcileGrid */
-  api.onPtyGrid((id, rows, cols) => {
+  api.onPtyGrid((id, rows, cols, held) => {
     const live = lives.get(id);
-    if (live) reconcileGrid(live, rows, cols);
+    if (live) reconcileGrid(live, rows, cols, held);
   });
   api.onPtyGridGone(id => {
     const live = lives.get(id);
@@ -491,10 +517,23 @@ export function loadGpuRenderer(term: Terminal): void {
   }
 }
 
+/* Two link providers watch the same text: the OSC 8 handler and the
+   WebLinksAddon regex. A raw URL printed by an agent matches both, and a
+   late provider reply can drive a second activate for one click — the
+   browser then shows the same page twice. Ignore a repeat of the same href
+   within this window; a deliberate second click lands later. */
+const LINK_REPEAT_MS = 400;
+let lastOpenedLink: { href: string; at: number } | undefined;
+
 export function openTerminalLink(_event: MouseEvent, uri: string): void {
   try {
     const url = new URL(uri);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+    const now = Date.now();
+    if (lastOpenedLink && lastOpenedLink.href === url.href && now - lastOpenedLink.at < LINK_REPEAT_MS) {
+      return;
+    }
+    lastOpenedLink = { href: url.href, at: now };
     void openUrl(url.href).catch(error => {
       console.error('[terminal] failed to open link:', error);
     });
@@ -800,13 +839,15 @@ function ensureLive(tabId: string): Live {
       observer: null,
       lastCols: 0,
       lastRows: 0,
-      gridRetries: 0,
+      foreignGrid: false,
       daemonRows: 0,
       daemonCols: 0,
       gone: false,
       events,
     };
     lives.set(tabId, live);
+    /* the phone's scrollback rides on this renderer's xterm buffer */
+    registerRemotePane(tabId, live.term);
   }
   return live;
 }
@@ -824,6 +865,8 @@ export function paneElement(paneId: string): HTMLElement | null {
 export function disposeTerminal(tabId: string): void {
   const live = lives.get(tabId);
   if (!live) return;
+  /* the pane is gone: the phone must stop seeing its scrollback */
+  notePtyExit(tabId);
   if (live.observer) live.observer.disconnect();
   /* the host element outlives the pane: it is parked, not destroyed, so its
      listeners would keep firing against a disposed xterm without this */
@@ -1002,6 +1045,55 @@ function dividerMenu(e: MouseEvent, key: string, dir: 'v' | 'h'): void {
   ]);
 }
 
+/* ---------------- remote-held panes (phone watching) ----------------
+A pane a remote client is watching is locked for the desktop: its content
+blurs and an overlay explains why. Only the watched pane is affected —
+other terminals keep working normally. The backend emits the FULL id set on
+every watch-set change, so applying it is idempotent. */
+const remoteHeld = new Set<string>();
+
+export function setRemoteHeldPanes(ids: string[]): void {
+  const next = new Set(ids);
+  for (const id of next) remoteHeld.add(id);
+  for (const id of Array.from(remoteHeld)) if (!next.has(id)) remoteHeld.delete(id);
+  for (const el of document.querySelectorAll<HTMLElement>('.pane[data-pane], .terminal-host[data-tab-id]')) {
+    /* split pages carry the id on the .pane wrapper; single-terminal pages
+       have no wrapper, so the host itself is the unit that blurs. A host
+       that already sits inside a .pane is covered by the wrapper. */
+    if (el.classList.contains('terminal-host') && el.closest('.pane')) continue;
+    const id = el.classList.contains('pane') ? el.dataset.pane : el.dataset.tabId;
+    if (id) applyRemoteHeld(el, remoteHeld.has(id));
+  }
+}
+
+function applyRemoteHeld(target: HTMLElement, held: boolean): void {
+  /* the overlay must sit above the blurred element, not inside it: inside a
+     .pane it is a sibling of the host, and a single-terminal host keeps it
+     in .mux-body (its parent) for the same reason. */
+  const split = target.classList.contains('pane');
+  const overlayHost = split ? target : target.parentElement;
+  if (!overlayHost) return;
+  /* no early return when the class is already set: a tab switch parks the
+     host (class survives) but builds a fresh .mux-body, so the overlay has
+     to be re-created for the new container */
+  target.classList.toggle('remote-held', held);
+  let existing: HTMLElement | null = null;
+  for (const child of Array.from(overlayHost.children)) {
+    if (child.classList.contains('pane-remote-overlay')) { existing = child as HTMLElement; break; }
+  }
+  if (held && !existing) {
+    overlayHost.append(h('div', { class: 'pane-remote-overlay', role: 'status' },
+      h('div', { class: 'pane-remote-card' },
+        h('span', { class: 'pane-remote-icon' }, ic('phone')),
+        h('div', { class: 'pane-remote-copy' },
+          h('strong', null, 'Controlled from your phone'),
+          h('span', null, 'This terminal is open on your phone. Close it there, or turn off Remote Control to use it here.')))));
+  } else if (!held && existing) {
+    existing.remove();
+  }
+  if (held && target.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+}
+
 /* build the DOM for one tree node; leaves host their xterm instance */
 function mountAxis(parent: HTMLElement, node: PaneNode): HTMLElement {
   if (node.kind === 'leaf') {
@@ -1037,6 +1129,8 @@ function mountAxis(parent: HTMLElement, node: PaneNode): HTMLElement {
     });
     pane.append(handle, live.host); /* moves out of the parking lot */
     observe(pane, live);
+    live.host.classList.remove('remote-held');
+    if (remoteHeld.has(node.id)) applyRemoteHeld(pane, true);
     return pane;
   }
   const axis = h('div', { class: 'split-axis' + (node.dir === 'h' ? ' stacked' : '') });
@@ -1091,6 +1185,9 @@ export function terminalPage(start: PaneNode | string): HTMLElement {
     if (typeof start === 'string') {
       body.append(pageLives[0].host); /* moves out of the parking lot */
       observe(body, pageLives[0]);
+      /* single-terminal pages host the xterm in .mux-body directly, with no
+         .pane wrapper: blur the host itself and place the overlay beside it */
+      if (remoteHeld.has(pageLives[0].id)) applyRemoteHeld(pageLives[0].host, true);
     } else {
       mountAxis(body, start);
     }
