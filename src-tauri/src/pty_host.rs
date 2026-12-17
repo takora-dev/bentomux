@@ -42,7 +42,7 @@ pub const HOST_FLAG: &str = "--pty-host";
 daemon that answers with a different number: a daemon outlives app updates,
 so a silent mismatch would surface as confusing misbehaviour in the field
 with nothing to diagnose it. */
-pub const PROTOCOL_VERSION: u64 = 9;
+pub const PROTOCOL_VERSION: u64 = 11;
 
 /* how long to wait for the freshly spawned daemon to accept a connection */
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
@@ -508,6 +508,8 @@ fn send_snapshot(host: &Host, id: &str, snapshot: &crate::terminal::TerminalSnap
         guess the pty's width from its own layout */
         "rows": snapshot.rows,
         "cols": snapshot.cols,
+        "altScreen": snapshot.alt_screen,
+        "mouse": snapshot.mouse,
     });
     if !snapshot.html.is_empty() {
         obj["html"] = snapshot.html.clone().into();
@@ -633,6 +635,8 @@ fn handle_line(host: &Arc<Host>, line: &str) {
                     "cwd": snapshot.cwd,
                     "rows": snapshot.rows,
                     "cols": snapshot.cols,
+                    "altScreen": snapshot.alt_screen,
+                    "mouse": snapshot.mouse,
                 });
                 if n != 0 {
                     if let Some(o) = obj.as_object_mut() {

@@ -58,6 +58,18 @@ pub struct TerminalSnapshot {
     pub rows: u16,
     #[serde(default)]
     pub cols: u16,
+    /* true while the pane runs on the alternate screen (an agent TUI, a
+    pager): the phone turns finger scroll into arrow keys instead, matching
+    what the desktop wheel does there — the TUI owns the history, not the
+    terminal scrollback. */
+    #[serde(default)]
+    pub alt_screen: bool,
+    /* empty when the app did not ask for mouse reporting; otherwise the
+    wheel encoding the TUI wants ("sgr" / "sgr-press" / "utf8" / "x10").
+    A TUI that reports mouse events must receive wheel events, not arrows —
+    the desktop wheel reaches it as mouse events, so the phone matches. */
+    #[serde(default)]
+    pub mouse: String,
 }
 
 pub struct TerminalModel {
@@ -142,6 +154,8 @@ impl TerminalModel {
             cwd: self.cwd.clone(),
             rows,
             cols,
+            alt_screen: self.term.screen().alternate_screen(),
+            mouse: mouse_encoding(self.term.screen()),
         }
     }
 
@@ -165,7 +179,25 @@ impl TerminalModel {
             cwd: self.cwd.clone(),
             rows,
             cols,
+            alt_screen: self.term.screen().alternate_screen(),
+            mouse: mouse_encoding(self.term.screen()),
         }
+    }
+}
+
+/* the wheel encoding a mouse-reporting TUI expects, or "" when it does not
+report mouse events; "sgr-press" means press-only (X10-style reporting) */
+fn mouse_encoding(screen: &vt100::Screen) -> String {
+    use vt100::MouseProtocolEncoding as Enc;
+    use vt100::MouseProtocolMode as Mode;
+    match screen.mouse_protocol_mode() {
+        Mode::None => String::new(),
+        mode => match (screen.mouse_protocol_encoding(), mode) {
+            (Enc::Sgr, Mode::Press) => "sgr-press".into(),
+            (Enc::Sgr, _) => "sgr".into(),
+            (Enc::Utf8, _) => "utf8".into(),
+            (Enc::Default, _) => "x10".into(),
+        },
     }
 }
 

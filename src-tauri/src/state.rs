@@ -101,6 +101,13 @@ pub struct RemotePrefs {
     paired devices survive restarts */
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /* named-tunnel mode (optional): dashboard token + public hostname make
+    the app run `cloudflared tunnel run --token …` against a stable hostname
+    instead of a trycloudflare quick tunnel. Both must be set to matter. */
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel_host: Option<String>,
 }
 
 /* three source colors for the user-defined palette; every other token is

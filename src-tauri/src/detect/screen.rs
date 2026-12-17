@@ -91,12 +91,42 @@ pub fn screen_dump_html(id: &str) -> String {
         .unwrap_or_default()
 }
 
+/* the grid the last cached snapshot was rendered at, or (0, 0) when the
+pane has no snapshot yet */
+pub fn snapshot_grid(id: &str) -> (u16, u16) {
+    screens()
+        .lock_recover()
+        .get(id)
+        .map(|s| (s.rows, s.cols))
+        .unwrap_or((0, 0))
+}
+
 /* the pane's working directory, or "" when no shell has reported one */
 pub fn screen_cwd(id: &str) -> String {
     screens()
         .lock_recover()
         .get(id)
         .map(|s| s.cwd.clone())
+        .unwrap_or_default()
+}
+
+/* true while the pane runs on the alternate screen (agent TUI, pager): the
+phone scrolls such panes by sending arrow keys, not by moving its own view */
+pub fn screen_alt(id: &str) -> bool {
+    screens()
+        .lock_recover()
+        .get(id)
+        .map(|s| s.alt_screen)
+        .unwrap_or(false)
+}
+
+/* the wheel encoding a mouse-reporting TUI expects, empty when none; a TUI
+that reports mouse events must get wheel events, not arrow keys */
+pub fn screen_mouse(id: &str) -> String {
+    screens()
+        .lock_recover()
+        .get(id)
+        .map(|s| s.mouse.clone())
         .unwrap_or_default()
 }
 
@@ -136,6 +166,8 @@ mod tests {
                 cwd: "/tmp/a b".into(),
                 rows: 24,
                 cols: 80,
+                alt_screen: false,
+                mouse: String::new(),
             },
         );
         assert_eq!(screen_lines("cache-test"), vec!["  ready"]);
@@ -162,6 +194,8 @@ mod tests {
                 cwd: "/work".into(),
                 rows: 40,
                 cols: 120,
+                alt_screen: false,
+                mouse: String::new(),
             },
         );
         update_snapshot(
@@ -176,6 +210,8 @@ mod tests {
                 cwd: String::new(),
                 rows: 0,
                 cols: 0,
+                alt_screen: false,
+                mouse: String::new(),
             },
         );
         assert_eq!(screen_cwd("cwd-test"), "/work");
