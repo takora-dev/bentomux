@@ -204,8 +204,8 @@ const api = {
     subscribe<[string, number]>('pty:exit', p => cb(p[0], p[1])),
   /* the grid the daemon actually applied to a resize request: it clamps to a
      2x2 floor and silently drops an unknown id, so a request is not a promise */
-  onPtyGrid: (cb: (id: string, rows: number, cols: number) => void) =>
-    subscribe<[string, number, number]>('pty:grid', p => cb(p[0], p[1], p[2])),
+  onPtyGrid: (cb: (id: string, rows: number, cols: number, held: boolean) => void) =>
+    subscribe<[string, number, number, boolean]>('pty:grid', p => cb(p[0], p[1], p[2], p[3])),
   /* the daemon does not own this pane (a stale tab after a daemon restart) */
   onPtyGridGone: (cb: (id: string) => void) =>
     subscribe<string>('pty:grid-gone', p => cb(p)),
@@ -252,6 +252,10 @@ const api = {
       () => cb(latestRuntimeStatuses),
     ),
 
+  /* panes currently held open by a remote client (phone) — desktop blurs them */
+  onRemoteWatching: (cb: (paneIds: string[]) => void) =>
+    subscribe<string[]>('remote:watching', cb),
+
   /* agent approvals (hook bridge) */
   onAgentApproval: (cb: (req: AgentApprovalRequest) => void) =>
     subscribe<AgentApprovalRequest>('agent:approval', cb),
@@ -274,7 +278,13 @@ const api = {
   /* remote control (phone browser, HTTPS via cloudflare tunnel) */
   remoteInfo: () => invoke<RemotePairing>('remote_info'),
   remoteSetEnabled: (on: boolean) => invoke<RemotePairing>('remote_set_enabled', { on }),
+  remoteConnect: (named: boolean) => invoke<RemotePairing>('remote_connect', { named }),
   remoteSetPort: (port: number) => invoke<RemotePairing>('remote_set_port', { port }),
+  remoteSetTunnel: (token: string | null, host: string | null) =>
+    invoke<RemotePairing>('remote_set_tunnel', { token, host }),
+  /* scrollback above the live screen, pushed by the renderer for the phone */
+  pushRemoteBacklog: (paneId: string, text: string) =>
+    invoke<void>('push_remote_backlog', { paneId, text }),
 
   /* plugin platform (docs/PLUGIN_PLATFORM.md) */
   pluginList: () => invoke<PluginRecord[]>('plugin_list'),

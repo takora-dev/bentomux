@@ -37,13 +37,30 @@ describe('openTerminalLink()', () => {
     errorSpy.mockRestore();
   });
 
+  it('opens the same href once when both providers fire for one click', () => {
+    const event = new MouseEvent('mouseup');
+    /* a raw URL matches both the OSC 8 provider and WebLinksAddon; one
+       click may run activate twice — the second open must be swallowed */
+    openTerminalLink(event, 'https://dedupe.example/session');
+    openTerminalLink(event, 'https://dedupe.example/session');
+
+    expect(openUrlMock).toHaveBeenCalledTimes(1);
+
+    /* a different link right after still opens */
+    openTerminalLink(event, 'https://dedupe.example/other');
+    expect(openUrlMock).toHaveBeenCalledTimes(2);
+    expect(openUrlMock).toHaveBeenLastCalledWith('https://dedupe.example/other');
+  });
+
   it('activates OSC 8 hyperlinks through openUrl instead of window.open', async () => {
     const term = new Terminal({
       cols: 80,
       rows: 5,
       linkHandler: { activate: openTerminalLink },
     });
-    const url = 'http://127.0.0.1:8000/accounts/login/';
+    /* a distinct href: the dedupe guard swallows a repeat of a URL opened
+       in an earlier test within its window, and this file runs fast */
+    const url = 'https://osc8.example/accounts/login/';
     await new Promise<void>(resolve => {
       term.write(`\x1b]8;;${url}\x1b\\${url}\x1b]8;;\x1b\\`, resolve);
     });

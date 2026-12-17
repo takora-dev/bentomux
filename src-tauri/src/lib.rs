@@ -323,7 +323,10 @@ pub fn run() {
             commands::res_toggle,
             commands::remote_info,
             commands::remote_set_enabled,
+            commands::remote_connect,
             commands::remote_set_port,
+            commands::remote_set_tunnel,
+            commands::push_remote_backlog,
             commands::win_minimize,
             commands::win_toggle_maximize,
             commands::win_toggle_fullscreen,
@@ -395,7 +398,7 @@ pub fn run() {
                 bridge::stop_bridge();
                 crate::remote::stop_tunnel();
                 {
-                    crate::remote::stop_remote();
+                    crate::remote::stop_remote(_app);
                 }
                 /* flush the debounced state writer: the last ~400 ms of
                 patches would otherwise never reach bentomux.json */

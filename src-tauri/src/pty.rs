@@ -84,20 +84,30 @@ struct Transport {
 /* End one transport's threads: drop the writer slot so later requests fail
 fast instead of waiting out a timeout — but only while the slot still belongs
 to THIS transport. A thread from a replaced connection must not take down its
-successor. */
+successor. The reason lands in the log: a silent retirement used to leave the
+app connected-to-nothing with every terminal write failing invisibly. */
 fn retire_transport(
     transport: &Mutex<Option<Transport>>,
     out: &Mutex<Option<mpsc::Sender<String>>>,
     stop: &Arc<AtomicBool>,
+    reason: &str,
 ) {
     let mut current = transport.lock_recover();
     if current.as_ref().is_some_and(|t| Arc::ptr_eq(&t.stop, stop)) {
+        eprintln!("[bentomux] pty transport retired ({reason}); watchdog will reconnect");
         *current = None;
         *out.lock_recover() = None;
     }
 }
 
-pub struct PtyManager {
+/* One revivable connection to the pty host. Every field is an Arc clone of
+the state the handshake and request paths need, so a Link handle and its
+PtyManager see the same transport, writer slot and term map. The connection
+lives in a clonable struct because a dead link must be revived from a
+background thread, and `State<PtyManager>` cannot hand out an owned handle
+without changing every command signature. */
+#[derive(Clone)]
+struct Link {
     terms: Arc<Mutex<HashMap<String, TermInfo>>>,
     /* the handle is set by start(), which runs inside Tauri's setup; the
     reader thread takes the Arc and reads it at emit time, so panes that
@@ -106,19 +116,45 @@ pub struct PtyManager {
     /* observers of raw pty output (agent detection feeds a headless parser) */
     data_tx: tokio::sync::broadcast::Sender<(String, String)>,
     exit_tx: tokio::sync::broadcast::Sender<(String, i32)>,
+    /* observers of terminal creation (term id); the remote monitor uses it
+    to push the pane list to a connected phone as soon as a terminal exists */
+    created_tx: tokio::sync::broadcast::Sender<String>,
+    /* observers of the grid the daemon actually applied (id, rows, cols) */
+    grid_tx: tokio::sync::broadcast::Sender<(String, u16, u16)>,
     /* request/response plumbing against the daemon */
     out: Arc<Mutex<Option<mpsc::Sender<String>>>>,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
     /* the live transport handle (stop flag + raw socket), installed by
     attach_transport and severed by disconnect()/Drop */
     transport: Arc<Mutex<Option<Transport>>>,
-    seq: AtomicU64,
+    seq: Arc<AtomicU64>,
+}
+
+pub struct PtyManager {
+    /* the daemon connection and the shared maps the reader thread feeds */
+    link: Link,
     /* the daemon handshake is done by start(), which can take seconds when
     the host has to be spawned. Commands arrive on WebView2's threads the
     moment the window paints, so they wait on this gate instead of racing
     an empty transport. */
     ready: Mutex<bool>,
     ready_cv: Condvar,
+}
+
+/* The handshake runs once at startup, but a transport can die at any time —
+daemon replaced, socket dropped, reader EOF — and a retired link used to
+stay dead until relaunch, with every write, resize and replay failing fast
+and invisibly. Poll the writer slot; when it is gone, re-run the handshake.
+attach_transport severs any predecessor first, so a revive never doubles
+readers. Runs forever at a 3 s cadence; app exit kills the thread. */
+fn spawn_watchdog(link: Link) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(3));
+        if link.out.lock_recover().is_none() {
+            eprintln!("[bentomux] pty link down; watchdog reconnecting");
+            link.connect_with_handshake();
+        }
+    });
 }
 
 pub fn decode_pty_bytes(carry: &mut Vec<u8>, bytes: &[u8]) -> Option<String> {
@@ -154,7 +190,7 @@ attach: a reader thread that outlives its manager keeps the daemon-side
 registration and races the next transport's replay. */
 impl Drop for PtyManager {
     fn drop(&mut self) {
-        self.disconnect();
+        self.link.disconnect();
     }
 }
 
@@ -164,64 +200,10 @@ impl Default for PtyManager {
     }
 }
 
-impl PtyManager {
-    /* Cheap and I/O-free on purpose: this runs on the Tauri Builder, before
-    the window exists, so `pty` is managed before WebView2 can fire its
-    first IPC call. The daemon handshake happens in start(), inside setup. */
-    pub fn new() -> Self {
-        let (data_tx, _) = tokio::sync::broadcast::channel(1024);
-        let (exit_tx, _) = tokio::sync::broadcast::channel(256);
-        PtyManager {
-            terms: Arc::new(Mutex::new(HashMap::new())),
-            app: Arc::new(OnceLock::new()),
-            data_tx,
-            exit_tx,
-            out: Arc::new(Mutex::new(None)),
-            pending: Arc::new(Mutex::new(HashMap::new())),
-            transport: Arc::new(Mutex::new(None)),
-            seq: AtomicU64::new(1),
-            ready: Mutex::new(false),
-            ready_cv: Condvar::new(),
-        }
-    }
-
-    /* Connect to (or spawn) the pty host daemon and publish the app handle.
-    Runs inside Tauri's setup; a command that arrives while this is still
-    working waits on the ready gate rather than seeing an empty manager. */
-    pub fn start(&self, app: tauri::AppHandle) {
-        let _ = self.app.set(app);
-        self.connect_with_handshake();
-        self.open_gate();
-    }
-
-    fn open_gate(&self) {
-        let mut ready = self.ready.lock_recover();
-        *ready = true;
-        self.ready_cv.notify_all();
-    }
-
-    /* Block until start() has finished. The gate opens even when the
-    handshake failed, so commands then report "PTY host not connected"
-    instead of hanging forever.
-
-    The timeout is insurance, not a normal path: the handshake is already
-    bounded (connect 6s + request 15s, at most twice), so this can only
-    fire if start() was never called at all. A command that reports a
-    missing host beats a window that never answers. */
-    fn wait_ready(&self) {
-        let mut ready = self.ready.lock_recover();
-        let deadline = std::time::Instant::now() + READY_TIMEOUT;
-        while !*ready {
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                eprintln!("[bentomux] pty manager never became ready; commands report no host");
-                return;
-            }
-            let (guard, _) = self.ready_cv.wait_timeout(ready, deadline - now).unwrap();
-            ready = guard;
-        }
-    }
-
+/* The connection half of PtyManager, shared with the watchdog through the
+clonable handle. Every method here was moved verbatim from the manager: the
+bodies only touch Link's own fields. */
+impl Link {
     /* A daemon outlives app updates and app restarts, so before trusting one
     check that it speaks this build's protocol and that there is actually
     something worth keeping in it. A daemon with no live pane is replaced
@@ -282,16 +264,6 @@ impl PtyManager {
         }
     }
 
-    /* subscribe to raw pty output (id, chunk) */
-    pub fn on_term_data(&self) -> tokio::sync::broadcast::Receiver<(String, String)> {
-        self.data_tx.subscribe()
-    }
-
-    /* subscribe to term exits (id, exit code) */
-    pub fn on_term_exit(&self) -> tokio::sync::broadcast::Receiver<(String, i32)> {
-        self.exit_tx.subscribe()
-    }
-
     /* Sever the live transport: flag its reader thread, shutdown the socket
     so both threads unblock, and drop the writer sender. Idempotent. */
     fn disconnect(&self) {
@@ -302,6 +274,81 @@ impl PtyManager {
         *self.out.lock_recover() = None;
     }
 
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn send(&self, msg: Value) -> Result<(), String> {
+        let out = self.out.lock_recover();
+        let Some(tx) = out.as_ref() else {
+            return Err("PTY host not connected".to_string());
+        };
+        let mut line = msg.to_string();
+        line.push('\n');
+        tx.send(line)
+            .map_err(|e| format!("PTY host write failed: {}", e))
+    }
+
+    /* fire-and-forget request that carries a reply id */
+    fn request(&self, msg: Value) -> Result<Value, String> {
+        let n = self.next_seq();
+        let (tx, rx) = mpsc::channel();
+        self.pending.lock_recover().insert(n, tx);
+        let mut msg = msg;
+        if let Some(obj) = msg.as_object_mut() {
+            obj.insert("n".to_string(), json!(n));
+        }
+        if let Err(error) = self.send(msg) {
+            self.pending.lock_recover().remove(&n);
+            return Err(error);
+        }
+        let reply = match rx.recv_timeout(REQUEST_TIMEOUT) {
+            Ok(reply) => reply,
+            Err(_) => {
+                self.pending.lock_recover().remove(&n);
+                return Err("PTY host did not answer".to_string());
+            }
+        };
+        if reply.get("t").and_then(Value::as_str) == Some("error") {
+            let message = reply
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("spawn failed");
+            return Err(message.to_string());
+        }
+        Ok(reply)
+    }
+
+    fn host_status(&self) -> Result<HostStatus, String> {
+        let reply = self.request(json!({ "t": "list" }))?;
+        let mut terms = HashMap::new();
+        if let Some(list) = reply.get("terms").and_then(Value::as_array) {
+            for entry in list {
+                if let Some(info) = term_info_from(entry) {
+                    terms.insert(info.id.clone(), info);
+                }
+            }
+        }
+        Ok(HostStatus {
+            /* a daemon too old to report a version is v0 by definition */
+            version: reply.get("v").and_then(Value::as_u64).unwrap_or(0),
+            terms,
+        })
+    }
+
+    fn host_terms(&self) -> Result<HashMap<String, TermInfo>, String> {
+        Ok(self.host_status()?.terms)
+    }
+
+    /* ask the daemon to start streaming a pane, replaying its screen buffer */
+    fn attach(&self, id: &str) {
+        let _ = self.send(json!({ "t": "attach", "id": id }));
+    }
+
+    fn shutdown_host_now(&self) {
+        let _ = self.send(json!({ "t": "shutdown" }));
+        self.terms.lock_recover().clear();
+    }
     fn attach_transport(&self, stream: HostStream) {
         /* a re-attach (daemon restart) must sever the previous connection
         first: a surviving reader keeps its daemon-side registration alive
@@ -329,7 +376,7 @@ impl PtyManager {
         std::thread::spawn(move || {
             while let Ok(line) = out_rx.recv() {
                 if writer.write_all(line.as_bytes()).is_err() || writer.flush().is_err() {
-                    retire_transport(&transport_slot, &out_slot, &writer_stop);
+                    retire_transport(&transport_slot, &out_slot, &writer_stop, "writer failure");
                     break;
                 }
             }
@@ -341,6 +388,8 @@ impl PtyManager {
         let pending = self.pending.clone();
         let data_tx = self.data_tx.clone();
         let exit_tx = self.exit_tx.clone();
+        let created_tx = self.created_tx.clone();
+        let grid_tx = self.grid_tx.clone();
         /* the handle arrives with start(); read it per emit so output that
         lands before setup finishes is not dropped on the floor */
         let app = self.app.clone();
@@ -469,6 +518,15 @@ impl PtyManager {
                                 .to_string(),
                             rows: msg.get("rows").and_then(Value::as_u64).unwrap_or(0) as u16,
                             cols: msg.get("cols").and_then(Value::as_u64).unwrap_or(0) as u16,
+                            alt_screen: msg
+                                .get("altScreen")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            mouse: msg
+                                .get("mouse")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
                         };
                         crate::detect::screen::update_snapshot(&id, snapshot);
                     }
@@ -492,8 +550,14 @@ impl PtyManager {
                         let rows = msg.get("rows").and_then(Value::as_u64).unwrap_or(0) as u16;
                         let cols = msg.get("cols").and_then(Value::as_u64).unwrap_or(0) as u16;
                         if rows >= 2 && cols >= 2 {
+                            let _ = grid_tx.send((id.clone(), rows, cols));
                             if let Some(app) = app.get() {
-                                let _ = app.emit("pty:grid", (id, rows, cols));
+                                /* held tells the renderer whether a remote
+                                viewer owns this grid — without it a hold
+                                orphaned by a hard kill parks the desktop
+                                pane at the phone grid forever */
+                                let held = crate::remote::grid_held_by_remote(&id);
+                                let _ = app.emit("pty:grid", (id, rows, cols, held));
                             }
                         }
                     }
@@ -521,6 +585,7 @@ impl PtyManager {
                     "spawned" => {
                         if let Some(info) = term_info_from(&msg) {
                             terms.lock_recover().insert(info.id.clone(), info);
+                            let _ = created_tx.send(id.clone());
                         }
                     }
                     _ => {}
@@ -529,53 +594,94 @@ impl PtyManager {
             }
             /* the daemon is gone: fail fast from here on instead of waiting
             out a timeout on every request */
-            retire_transport(&transport_slot, &out_slot, &stop);
+            retire_transport(&transport_slot, &out_slot, &stop, "reader end");
         });
     }
+}
 
-    fn next_seq(&self) -> u64 {
-        self.seq.fetch_add(1, Ordering::Relaxed)
+impl PtyManager {
+    /* Cheap and I/O-free on purpose: this runs on the Tauri Builder, before
+    the window exists, so `pty` is managed before WebView2 can fire its
+    first IPC call. The daemon handshake happens in start(), inside setup. */
+    pub fn new() -> Self {
+        let (data_tx, _) = tokio::sync::broadcast::channel(1024);
+        let (exit_tx, _) = tokio::sync::broadcast::channel(256);
+        let (created_tx, _) = tokio::sync::broadcast::channel(64);
+        let (grid_tx, _) = tokio::sync::broadcast::channel(64);
+        PtyManager {
+            link: Link {
+                terms: Arc::new(Mutex::new(HashMap::new())),
+                app: Arc::new(OnceLock::new()),
+                data_tx,
+                exit_tx,
+                created_tx,
+                grid_tx,
+                out: Arc::new(Mutex::new(None)),
+                pending: Arc::new(Mutex::new(HashMap::new())),
+                transport: Arc::new(Mutex::new(None)),
+                seq: Arc::new(AtomicU64::new(1)),
+            },
+            ready: Mutex::new(false),
+            ready_cv: Condvar::new(),
+        }
     }
 
-    fn send(&self, msg: Value) -> Result<(), String> {
-        let out = self.out.lock_recover();
-        let Some(tx) = out.as_ref() else {
-            return Err("PTY host not connected".to_string());
-        };
-        let mut line = msg.to_string();
-        line.push('\n');
-        tx.send(line)
-            .map_err(|e| format!("PTY host write failed: {}", e))
+    /* Connect to (or spawn) the pty host daemon and publish the app handle.
+    Runs inside Tauri's setup; a command that arrives while this is still
+    working waits on the ready gate rather than seeing an empty manager. */
+    pub fn start(&self, app: tauri::AppHandle) {
+        let _ = self.link.app.set(app);
+        self.link.connect_with_handshake();
+        spawn_watchdog(self.link.clone());
+        self.open_gate();
     }
 
-    /* fire-and-forget request that carries a reply id */
-    fn request(&self, msg: Value) -> Result<Value, String> {
-        let n = self.next_seq();
-        let (tx, rx) = mpsc::channel();
-        self.pending.lock_recover().insert(n, tx);
-        let mut msg = msg;
-        if let Some(obj) = msg.as_object_mut() {
-            obj.insert("n".to_string(), json!(n));
-        }
-        if let Err(error) = self.send(msg) {
-            self.pending.lock_recover().remove(&n);
-            return Err(error);
-        }
-        let reply = match rx.recv_timeout(REQUEST_TIMEOUT) {
-            Ok(reply) => reply,
-            Err(_) => {
-                self.pending.lock_recover().remove(&n);
-                return Err("PTY host did not answer".to_string());
+    fn open_gate(&self) {
+        let mut ready = self.ready.lock_recover();
+        *ready = true;
+        self.ready_cv.notify_all();
+    }
+
+    /* Block until start() has finished. The gate opens even when the
+    handshake failed, so commands then report "PTY host not connected"
+    instead of hanging forever.
+
+    The timeout is insurance, not a normal path: the handshake is already
+    bounded (connect 6s + request 15s, at most twice), so this can only
+    fire if start() was never called at all. A command that reports a
+    missing host beats a window that never answers. */
+    fn wait_ready(&self) {
+        let mut ready = self.ready.lock_recover();
+        let deadline = std::time::Instant::now() + READY_TIMEOUT;
+        while !*ready {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                eprintln!("[bentomux] pty manager never became ready; commands report no host");
+                return;
             }
-        };
-        if reply.get("t").and_then(Value::as_str) == Some("error") {
-            let message = reply
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("spawn failed");
-            return Err(message.to_string());
+            let (guard, _) = self.ready_cv.wait_timeout(ready, deadline - now).unwrap();
+            ready = guard;
         }
-        Ok(reply)
+    }
+
+    /* subscribe to raw pty output (id, chunk) */
+    pub fn on_term_data(&self) -> tokio::sync::broadcast::Receiver<(String, String)> {
+        self.link.data_tx.subscribe()
+    }
+
+    /* subscribe to term exits (id, exit code) */
+    pub fn on_term_exit(&self) -> tokio::sync::broadcast::Receiver<(String, i32)> {
+        self.link.exit_tx.subscribe()
+    }
+
+    /* subscribe to terminal creation (term id) */
+    pub fn on_term_created(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.link.created_tx.subscribe()
+    }
+
+    /* subscribe to the grid the daemon actually applied (id, rows, cols) */
+    pub fn on_term_grid(&self) -> tokio::sync::broadcast::Receiver<(String, u16, u16)> {
+        self.link.grid_tx.subscribe()
     }
 
     /* on-demand full snapshot (text+html) for a pane, bypassing the cache.
@@ -583,6 +689,7 @@ impl PtyManager {
     so a fresh watcher renders html once via the daemon directly. */
     pub fn snapshot_html(&self, id: &str) -> Option<crate::terminal::TerminalSnapshot> {
         let reply = self
+            .link
             .request(json!({ "t": "snapshot-html", "id": id }))
             .ok()?;
         if reply.get("t").and_then(Value::as_str) != Some("snapshot") {
@@ -620,12 +727,16 @@ impl PtyManager {
                 .to_string(),
             rows: reply.get("rows").and_then(Value::as_u64).unwrap_or(0) as u16,
             cols: reply.get("cols").and_then(Value::as_u64).unwrap_or(0) as u16,
+            alt_screen: reply
+                .get("altScreen")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            mouse: reply
+                .get("mouse")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
         })
-    }
-
-    /* ask the daemon to start streaming a pane, replaying its screen buffer */
-    fn attach(&self, id: &str) {
-        let _ = self.send(json!({ "t": "attach", "id": id }));
     }
 
     /* Re-ask for a pane's replay without disturbing the live stream. The
@@ -635,10 +746,10 @@ impl PtyManager {
     `state_formatted()` and leaves `attached` set. */
     pub fn resync_term(&self, id: &str) -> Result<(), String> {
         self.wait_ready();
-        if !self.terms.lock_recover().contains_key(id) {
+        if !self.link.terms.lock_recover().contains_key(id) {
             return Ok(());
         }
-        self.attach(id);
+        self.link.attach(id);
         Ok(())
     }
 
@@ -649,7 +760,7 @@ impl PtyManager {
         shell_pref: Option<&str>,
     ) -> Result<String, String> {
         self.wait_ready();
-        let reply = self.request(json!({
+        let reply = self.link.request(json!({
             "t": "spawn",
             "workspaceId": workspace_id,
             "path": workspace_path,
@@ -660,7 +771,7 @@ impl PtyManager {
             .and_then(Value::as_str)
             .ok_or_else(|| "PTY host returned no term id".to_string())?
             .to_string();
-        self.attach(&id);
+        self.link.attach(&id);
         Ok(id)
     }
 
@@ -673,7 +784,7 @@ impl PtyManager {
         persisted tab would be replaced with a fresh shell — orphaning the
         panes still running in the daemon. */
         self.wait_ready();
-        let live = match self.host_terms() {
+        let live = match self.link.host_terms() {
             Ok(live) => live,
             Err(error) => {
                 eprintln!("[bentomux] pty host list failed: {error}");
@@ -694,7 +805,7 @@ impl PtyManager {
                     .map(|info| info.alive && info.workspace_id == ws.id)
                     .unwrap_or(false);
                 if reusable {
-                    self.attach(&old);
+                    self.link.attach(&old);
                     claimed.insert(old.clone());
                     map.insert(old.clone(), old);
                     continue;
@@ -751,56 +862,37 @@ impl PtyManager {
         created
     }
 
-    fn host_status(&self) -> Result<HostStatus, String> {
-        let reply = self.request(json!({ "t": "list" }))?;
-        let mut terms = HashMap::new();
-        if let Some(list) = reply.get("terms").and_then(Value::as_array) {
-            for entry in list {
-                if let Some(info) = term_info_from(entry) {
-                    terms.insert(info.id.clone(), info);
-                }
-            }
-        }
-        Ok(HostStatus {
-            /* a daemon too old to report a version is v0 by definition */
-            version: reply.get("v").and_then(Value::as_u64).unwrap_or(0),
-            terms,
-        })
-    }
-
-    fn host_terms(&self) -> Result<HashMap<String, TermInfo>, String> {
-        Ok(self.host_status()?.terms)
-    }
-
     pub fn get_term(&self, id: &str) -> Option<TermInfo> {
         self.wait_ready();
-        self.terms.lock_recover().get(id).cloned()
+        self.link.terms.lock_recover().get(id).cloned()
     }
 
     pub fn write_term(&self, id: &str, data: &str) -> Result<(), String> {
         self.wait_ready();
-        if !self.terms.lock_recover().contains_key(id) {
+        if !self.link.terms.lock_recover().contains_key(id) {
             return Err(format!("Terminal not found: {}", id));
         }
         crate::runtime::note_user_input(id);
-        self.send(json!({ "t": "write", "id": id, "data": b64(data.as_bytes()) }))
+        self.link
+            .send(json!({ "t": "write", "id": id, "data": b64(data.as_bytes()) }))
     }
 
     pub fn resize_term(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
         self.wait_ready();
         /* unknown terms resize as a no-op, like the pre-daemon version */
-        if !self.terms.lock_recover().contains_key(id) {
+        if !self.link.terms.lock_recover().contains_key(id) {
             return Ok(());
         }
-        self.send(json!({ "t": "resize", "id": id, "cols": cols, "rows": rows }))
+        self.link
+            .send(json!({ "t": "resize", "id": id, "cols": cols, "rows": rows }))
     }
 
     pub fn kill_term(&self, id: &str) -> bool {
         self.wait_ready();
-        let known = self.terms.lock_recover().remove(id).is_some();
+        let known = self.link.terms.lock_recover().remove(id).is_some();
         if known {
             crate::detect::screen::clear_snapshot(id);
-            let _ = self.send(json!({ "t": "kill", "id": id }));
+            let _ = self.link.send(json!({ "t": "kill", "id": id }));
         }
         known
     }
@@ -808,7 +900,7 @@ impl PtyManager {
     pub fn kill_terms_for_workspace(&self, workspace_id: &str) {
         self.wait_ready();
         let ids: Vec<String> = {
-            let map = self.terms.lock_recover();
+            let map = self.link.terms.lock_recover();
             map.values()
                 .filter(|t| t.workspace_id == workspace_id)
                 .map(|t| t.id.clone())
@@ -821,7 +913,7 @@ impl PtyManager {
 
     pub fn kill_all_terms(&self) {
         self.wait_ready();
-        let ids: Vec<String> = self.terms.lock_recover().keys().cloned().collect();
+        let ids: Vec<String> = self.link.terms.lock_recover().keys().cloned().collect();
         for id in ids {
             self.kill_term(&id);
         }
@@ -829,7 +921,8 @@ impl PtyManager {
 
     pub fn live_terms(&self) -> Vec<TermInfo> {
         self.wait_ready();
-        self.terms
+        self.link
+            .terms
             .lock_recover()
             .values()
             .filter(|t| t.alive)
@@ -841,12 +934,7 @@ impl PtyManager {
     replaced on disk: used right before an update installs */
     pub fn shutdown_host(&self) {
         self.wait_ready();
-        self.shutdown_host_now();
-    }
-
-    fn shutdown_host_now(&self) {
-        let _ = self.send(json!({ "t": "shutdown" }));
-        self.terms.lock_recover().clear();
+        self.link.shutdown_host_now();
     }
 }
 
@@ -946,7 +1034,7 @@ mod tests {
 
     fn manager_with(stream: crate::pty_host::HostStream) -> PtyManager {
         let manager = PtyManager::new();
-        manager.attach_transport(stream);
+        manager.link.attach_transport(stream);
         /* The host pushes its term list right after the hello, and the reader
         thread fills the local map from it asynchronously (with a clear()
         first). A `list` request cannot be answered before that push has been
@@ -954,7 +1042,7 @@ mod tests {
         for free from its handshake. Without it a test can reach get_term() or
         write_term() before the push lands and read an empty map — which is
         what made the reconnect test fail under full-suite load. */
-        let _ = manager.host_status();
+        let _ = manager.link.host_status();
         /* tests hand the transport over directly, so the manager is ready
         without the start() handshake */
         manager.open_gate();
@@ -1025,7 +1113,6 @@ mod tests {
                 .create_term(&workspace.id, &workspace.path, Some("cmd"))
                 .expect("spawn");
             let mut rx = manager.on_term_data();
-            manager.attach(&id);
             manager.write_term(&id, &command).expect("start fixture");
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             let mut raw = String::new();
@@ -1287,7 +1374,7 @@ mod tests {
         let mut current = Some(first);
         for cycle in 0..10 {
             if let Some(previous) = current.take() {
-                previous.disconnect();
+                previous.link.disconnect();
                 drop(previous);
             }
             let next = connect_test_manager(&host);
@@ -1441,7 +1528,7 @@ mod tests {
         attach yet */
         drop(first);
         let second = connect_test_manager(&host);
-        let live = second.host_terms().expect("list");
+        let live = second.link.host_terms().expect("list");
         assert!(live.contains_key(&id), "pane should still be listed");
         let mut second_rx = second.on_term_data();
         second.write_term(&id, "echo SECOND\r\n").expect("write");
@@ -1452,7 +1539,7 @@ mod tests {
         assert!(leaked.is_empty(), "streamed before attach: {leaked:?}");
 
         /* after attach the formatted terminal state arrives */
-        second.attach(&id);
+        second.link.attach(&id);
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut replay = String::new();
         while !replay.contains("FIRST") && std::time::Instant::now() < deadline {
@@ -1628,7 +1715,6 @@ setTimeout(() => process.exit(0), 15000);
                 .create_term(&workspace.id, &workspace.path, Some("powershell"))
                 .expect("spawn");
             let mut rx = manager.on_term_data();
-            manager.attach(&id);
             /* start the agent and let it settle into its TUI. The stream has
             to be drained while it runs: it is a bounded broadcast, so a
             long sleep would overflow it and lose exactly the frames
@@ -1778,7 +1864,7 @@ setTimeout(() => process.exit(0), 20000);
     #[test]
     fn test_host_reports_the_protocol_version() {
         let (_host, mgr) = test_manager("protocol");
-        let status = mgr.host_status().expect("status");
+        let status = mgr.link.host_status().expect("status");
         assert_eq!(status.version, PROTOCOL_VERSION);
     }
 
@@ -1981,5 +2067,48 @@ setTimeout(() => process.exit(0), 20000);
             &serde_json::json!({"t": "snapshot", "id": "t-1", "text": "hi"}),
         );
         assert_eq!(pending.lock().unwrap().len(), 1);
+    }
+
+    /* The grid echo leaves the daemon as {rows, cols} and the broadcast
+    follows that order: (id, rows, cols). remote.rs's desktop-grid memory
+    destructures this tuple; a swap silently transposes every remembered
+    grid, and release_watch then restores a short wide pane as a tall narrow
+    one — the "remote control stuck at the phone's size" bug, caught live.
+    Distinctive asymmetric numbers so the assertion cannot pass transposed. */
+    #[test]
+    fn grid_echo_broadcast_is_rows_first() {
+        use tokio::sync::broadcast::error::TryRecvError;
+        let (_host, manager) = test_manager("grid-order");
+        let workspace = ws("grid-order-ws");
+        let id = manager
+            .create_term(&workspace.id, &workspace.path, None)
+            .expect("spawn");
+        let mut rx = manager.on_term_grid();
+        manager.resize_term(&id, 91, 37).expect("resize");
+        let mut saw_applied = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok((tid, rows, cols)) => {
+                    assert_eq!(tid, id);
+                    assert_ne!(
+                        (rows, cols),
+                        (91, 37),
+                        "broadcast must be (id, rows, cols), rows first — got the transpose"
+                    );
+                    if (rows, cols) == (37, 91) {
+                        saw_applied = true;
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(20)),
+                Err(TryRecvError::Lagged(_)) => {}
+                Err(TryRecvError::Closed) => panic!("grid channel closed before the echo"),
+            }
+        }
+        assert!(
+            saw_applied,
+            "no grid echo for the requested resize within 10s"
+        );
     }
 }

@@ -512,6 +512,12 @@ export interface RemotePairing {
   tunnelUrl: string | null;
   tunnelQr: string | null;
   tunnelError: string | null;
+  /* named-tunnel mode: true when a dashboard token + public hostname are
+     configured (stable URL); false = trycloudflare quick tunnel */
+  named: boolean;
+  /* the user's public hostname in named mode (e.g. remote.example.com);
+     the tunnel token itself is a secret and is never sent to the renderer */
+  tunnelHost: string | null;
 }
 
 /* ---------------- the preload bridge ---------------- */
@@ -585,7 +591,7 @@ export interface BentomuxApi {
   onPtyData(cb: (id: string, chunk: string) => void): () => void;
   onPtyExit(cb: (id: string, code: number) => void): () => void;
   /** the grid the daemon actually applied for a resize request */
-  onPtyGrid(cb: (id: string, rows: number, cols: number) => void): () => void;
+  onPtyGrid(cb: (id: string, rows: number, cols: number, held: boolean) => void): () => void;
   /** the daemon does not own this pane (stale tab after a daemon restart) */
   onPtyGridGone(cb: (id: string) => void): () => void;
   /* stopPanes=false keeps the background daemon (and its agents) alive */
@@ -615,6 +621,9 @@ export interface BentomuxApi {
   /* agent runtime status per tab */
   onRuntimeStatus(cb: (statuses: Record<string, RuntimeStatus>) => void): () => void;
 
+  /* panes currently held open by a remote client (phone) — desktop blurs them */
+  onRemoteWatching(cb: (paneIds: string[]) => void): () => void;
+
   /* agent approvals (hook bridge) */
   onAgentApproval(cb: (req: AgentApprovalRequest) => void): () => void;
   onAgentApprovalClosed(cb: (requestId: string) => void): () => void;
@@ -637,7 +646,9 @@ export interface BentomuxApi {
   /* remote control (phone browser, HTTPS via cloudflare tunnel) */
   remoteInfo(): Promise<RemotePairing>;
   remoteSetEnabled(on: boolean): Promise<RemotePairing>;
+  remoteConnect(named: boolean): Promise<RemotePairing>;
   remoteSetPort(port: number): Promise<RemotePairing>;
+  remoteSetTunnel(token: string | null, host: string | null): Promise<RemotePairing>;
 
   /* plugin platform (docs/PLUGIN_PLATFORM.md) */
   pluginList(): Promise<PluginRecord[]>;
